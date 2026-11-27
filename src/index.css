@@ -1,0 +1,104 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", "Noto Sans Tamil", "Noto Sans Devanagari", "Noto Sans Telugu", "Noto Sans Malayalam", "Noto Sans Kannada", "Noto Sans Bengali", "Noto Sans Gujarati", "Noto Sans Gurmukhi", "Noto Sans Oriya", "Noto Sans Arabic", system-ui, sans-serif;
+    --font-sans: "DM Sans", "Noto Sans Tamil", "Noto Sans Devanagari", "Noto Sans Telugu", "Noto Sans Malayalam", "Noto Sans Kannada", "Noto Sans Bengali", "Noto Sans Gujarati", "Noto Sans Gurmukhi", "Noto Sans Oriya", "Noto Sans Arabic", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #4F46E5;
+    outline-offset: 2px;
+  }
+
+  .a11y-mode *:focus-visible {
+    outline: 3px solid #D97706;
+    outline-offset: 3px;
+  }
+}
+
+.a11y-large-text {
+  font-size: 112.5%;
+}
+
+.a11y-high-contrast {
+  --a11y-border-width: 2px;
+}
+
+.a11y-high-contrast body {
+  color: #020617;
+}
+
+.a11y-high-contrast.dark body {
+  background-color: #020617;
+  color: #f8fafc;
+}
+
+.a11y-high-contrast button,
+.a11y-high-contrast input,
+.a11y-high-contrast textarea,
+.a11y-high-contrast select,
+.a11y-high-contrast article,
+.a11y-high-contrast section {
+  border-color: rgba(15, 23, 42, 0.45);
+}
+
+.a11y-high-contrast.dark button,
+.a11y-high-contrast.dark input,
+.a11y-high-contrast.dark textarea,
+.a11y-high-contrast.dark select,
+.a11y-high-contrast.dark article,
+.a11y-high-contrast.dark section {
+  border-color: rgba(248, 250, 252, 0.45);
+}
+
+.a11y-high-contrast *:focus-visible {
+  outline: 3px solid #d97706;
+  outline-offset: 3px;
+}
+
+@keyframes voiceWaveBar {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.voice-wave-bar {
+  transform-origin: center;
+  animation: voiceWaveBar 1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-wave-bar {
+    animation: none;
+    transform: scaleY(0.65);
+  }
+
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

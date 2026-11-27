@@ -1,0 +1,369 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userDocExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringList(val, maxItems) {
+      return val is list
+        && val.size() <= maxItems
+        && (val.size() == 0 || val[0] is string);
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // ---------------------------------------------------------
+    function isValidUserAccount(data, userId) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isBoundedString(data.email, 3, 254)
+        && data.email == request.auth.token.email
+        && isBoundedString(data.learnerName, 1, 80)
+        && isBoundedString(data.gradeLevel, 1, 100)
+        && isBoundedString(data.language, 2, 12)
+        && (data.conversationStyle == 'auto' || data.conversationStyle == 'thanglish')
+        && (!('photoURL' in data) || data.photoURL == null || isBoundedString(data.photoURL, 0, 500))
+        && (!('targetLearningLanguage' in data) || data.targetLearningLanguage == null || isBoundedString(data.targetLearningLanguage, 2, 12))
+        && isBoundedStringList(data.learningGoals, 10)
+        && isBoundedStringList(data.interests, 12)
+        && (data.speechSpeed is number && data.speechSpeed >= 0.75 && data.speechSpeed <= 1.5)
+        && data.voiceOutputEnabled is bool
+        && data.autoListenEnabled is bool
+        && data.reviewTranscriptBeforeSend is bool
+        && data.accessibilityMode is bool
+        && data.highContrast is bool
+        && data.largeText is bool
+        && (data.theme == 'light' || data.theme == 'dark')
+        && data.profileCompleted is bool
+        && data.onboardingCompleted is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLearningProgress(data, userId) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isBoundedStringList(data.completedLessonIds, 100)
+        && isBoundedStringList(data.inProgressLessonIds, 100)
+        && isBoundedString(data.lastLessonId, 1, 128)
+        && (data.dailyStreak is int && data.dailyStreak >= 0 && data.dailyStreak <= 10000)
+        && (data.todayMinutes is int && data.todayMinutes >= 0 && data.todayMinutes <= 1440)
+        && (data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 600)
+        && (data.totalMinutes is int && data.totalMinutes >= 0 && data.totalMinutes <= 1000000)
+        && (data.weeklyMinutes is list && data.weeklyMinutes.size() == 7 && data.weeklyMinutes[0] is map)
+        && (data.recentActivities is list && data.recentActivities.size() <= 20 && (data.recentActivities.size() == 0 || data.recentActivities[0] is map))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuizResult(data, userId) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isBoundedString(data.quizId, 1, 128)
+        && isBoundedString(data.quizTitle, 1, 160)
+        && isBoundedString(data.subject, 1, 60)
+        && (data.score is int && data.score >= 0 && data.score <= 200)
+        && (data.incorrectCount is int && data.incorrectCount >= 0 && data.incorrectCount <= 200)
+        && (data.total is int && data.total >= 1 && data.total <= 200)
+        && data.score <= data.total
+        && (data.percentage is int && data.percentage >= 0 && data.percentage <= 100)
+        && isBoundedString(data.completedAt, 1, 60)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCustomLesson(data, userId, lessonId) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.id)
+        && data.id == lessonId
+        && isBoundedString(data.title, 1, 160)
+        && isBoundedString(data.subject, 1, 60)
+        && isBoundedString(data.topic, 1, 160)
+        && (data.difficulty == 'Beginner' || data.difficulty == 'Intermediate' || data.difficulty == 'Advanced')
+        && (data.estimatedMinutes is int && data.estimatedMinutes >= 1 && data.estimatedMinutes <= 120)
+        && isBoundedStringList(data.objectives, 10)
+        && isBoundedString(data.quizId, 1, 128)
+        && (!('isAiGenerated' in data) || data.isAiGenerated is bool)
+        && (!('recommended' in data) || data.recommended is bool)
+        && (!('image' in data) || data.image == null || isBoundedString(data.image, 0, 300))
+        && data.content is map
+        && data.content.size() >= 1
+        && data.content.size() <= 35
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, messageId) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.id)
+        && data.id == messageId
+        && (data.role == 'user' || data.role == 'assistant')
+        && isBoundedString(data.text, 1, 8000)
+        && isBoundedString(data.language, 2, 12)
+        && (!('responseStyle' in data) || data.responseStyle == 'auto' || data.responseStyle == 'thanglish')
+        && (!('subject' in data) || data.subject == null || isBoundedString(data.subject, 1, 60))
+        && isBoundedString(data.timestamp, 1, 60)
+        && (!('inputMethod' in data) || data.inputMethod == 'text' || data.inputMethod == 'voice' || data.inputMethod == 'suggestion')
+        && data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // 1. User Account Document (PII strictly owner-only)
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && incoming().keys().hasAll([
+          'uid', 'email', 'learnerName', 'gradeLevel', 'language',
+          'conversationStyle', 'learningGoals', 'interests', 'speechSpeed',
+          'voiceOutputEnabled', 'autoListenEnabled', 'reviewTranscriptBeforeSend',
+          'accessibilityMode', 'highContrast', 'largeText', 'theme',
+          'profileCompleted', 'onboardingCompleted', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'uid', 'email', 'photoURL', 'learnerName', 'gradeLevel', 'language',
+          'conversationStyle', 'targetLearningLanguage', 'learningGoals', 'interests',
+          'speechSpeed', 'voiceOutputEnabled', 'autoListenEnabled',
+          'reviewTranscriptBeforeSend', 'accessibilityMode', 'highContrast',
+          'largeText', 'theme', 'profileCompleted', 'onboardingCompleted',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Complete or edit profile fields
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'learnerName', 'gradeLevel', 'photoURL',
+            'language', 'conversationStyle', 'targetLearningLanguage',
+            'learningGoals', 'interests', 'accessibilityMode',
+            'highContrast', 'largeText', 'profileCompleted',
+            'onboardingCompleted', 'updatedAt'
+          ]) ||
+          // Action 2: Update voice, appearance, or accessibility preferences
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'language', 'conversationStyle', 'targetLearningLanguage',
+            'speechSpeed', 'voiceOutputEnabled', 'autoListenEnabled',
+            'reviewTranscriptBeforeSend', 'accessibilityMode',
+            'highContrast', 'largeText', 'theme',
+            'onboardingCompleted', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+
+      // ---------------------------------------------------------
+      // 2. Learning Progress Summary (/users/{userId}/progress/summary)
+      // ---------------------------------------------------------
+      match /progress/{progressId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(progressId) && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(progressId)
+          && progressId == 'summary'
+          && isOwner(userId)
+          && incoming().keys().hasAll([
+            'uid', 'completedLessonIds', 'inProgressLessonIds', 'lastLessonId',
+            'dailyStreak', 'todayMinutes', 'dailyGoalMinutes', 'totalMinutes',
+            'weeklyMinutes', 'recentActivities', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'uid', 'completedLessonIds', 'inProgressLessonIds', 'lastLessonId',
+            'dailyStreak', 'todayMinutes', 'dailyGoalMinutes', 'totalMinutes',
+            'weeklyMinutes', 'recentActivities', 'createdAt', 'updatedAt'
+          ])
+          && isValidLearningProgress(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(progressId)
+          && progressId == 'summary'
+          && isOwner(userId)
+          && isValidLearningProgress(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Sync or reset learning progress metrics
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'completedLessonIds', 'inProgressLessonIds', 'lastLessonId',
+              'dailyStreak', 'todayMinutes', 'dailyGoalMinutes', 'totalMinutes',
+              'weeklyMinutes', 'recentActivities', 'updatedAt'
+            ])
+          )
+          && userDocExists(userId);
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(progressId) && isOwner(userId);
+      }
+
+      // ---------------------------------------------------------
+      // 3. Quiz Results (/users/{userId}/quizResults/{resultId})
+      // ---------------------------------------------------------
+      match /quizResults/{resultId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(resultId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(resultId)
+          && isOwner(userId)
+          && incoming().keys().hasAll([
+            'uid', 'quizId', 'quizTitle', 'subject', 'score',
+            'incorrectCount', 'total', 'percentage', 'completedAt', 'createdAt'
+          ])
+          && incoming().keys().hasOnly([
+            'uid', 'quizId', 'quizTitle', 'subject', 'score',
+            'incorrectCount', 'total', 'percentage', 'completedAt', 'createdAt'
+          ])
+          && isValidQuizResult(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+
+        // Terminal record integrity: completed quiz scores cannot be altered
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(resultId) && isOwner(userId);
+      }
+
+      // ---------------------------------------------------------
+      // 4. Custom Lessons (/users/{userId}/customLessons/{lessonId})
+      // ---------------------------------------------------------
+      match /customLessons/{lessonId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(lessonId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(lessonId)
+          && isOwner(userId)
+          && incoming().keys().hasAll([
+            'uid', 'id', 'title', 'subject', 'topic', 'difficulty',
+            'estimatedMinutes', 'objectives', 'quizId', 'content',
+            'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'uid', 'id', 'title', 'subject', 'topic', 'difficulty',
+            'estimatedMinutes', 'objectives', 'quizId', 'isAiGenerated',
+            'recommended', 'image', 'content', 'createdAt', 'updatedAt'
+          ])
+          && isValidCustomLesson(incoming(), userId, lessonId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(lessonId)
+          && isOwner(userId)
+          && isValidCustomLesson(incoming(), userId, lessonId)
+          && incoming().uid == existing().uid
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Add localized translation content to lesson
+            incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
+          )
+          && userDocExists(userId);
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(lessonId) && isOwner(userId);
+      }
+
+      // ---------------------------------------------------------
+      // 5. Chat Messages (/users/{userId}/chatMessages/{messageId})
+      // ---------------------------------------------------------
+      match /chatMessages/{messageId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(messageId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(messageId)
+          && isOwner(userId)
+          && incoming().keys().hasAll([
+            'uid', 'id', 'role', 'text', 'language', 'timestamp', 'createdAt'
+          ])
+          && incoming().keys().hasOnly([
+            'uid', 'id', 'role', 'text', 'language', 'responseStyle',
+            'subject', 'timestamp', 'inputMethod', 'createdAt'
+          ])
+          && isValidChatMessage(incoming(), userId, messageId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+
+        // Immutable chat history: messages cannot be rewritten after creation
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(messageId) && isOwner(userId);
+      }
+    }
+  }
+}

@@ -1,0 +1,438 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated learner profile and personalized Speak2Learn settings strictly owned by a single Google account UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable Firebase Authentication UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified Google account email address (PII, owner-read only)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional Google profile avatar URL."
+        },
+        "learnerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown in Speak2Learn."
+        },
+        "gradeLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Student class, board, college, or self-learning level."
+        },
+        "language": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12,
+          "description": "Preferred UI and explanation language code."
+        },
+        "conversationStyle": {
+          "type": "string",
+          "enum": ["auto", "thanglish"],
+          "description": "Preferred AI assistant response style."
+        },
+        "targetLearningLanguage": {
+          "type": "string",
+          "maxLength": 12,
+          "description": "Optional secondary language being practiced."
+        },
+        "learningGoals": {
+          "type": "array",
+          "description": "Up to 10 selected learning goals (each max 80 chars)."
+        },
+        "interests": {
+          "type": "array",
+          "description": "Up to 12 selected subject or topic interests (each max 60 chars)."
+        },
+        "speechSpeed": {
+          "type": "number",
+          "description": "TTS playback speed between 0.75 and 1.5."
+        },
+        "voiceOutputEnabled": {
+          "type": "boolean",
+          "description": "Whether AI responses are automatically spoken aloud."
+        },
+        "autoListenEnabled": {
+          "type": "boolean",
+          "description": "Hands-free follow-up listening mode."
+        },
+        "reviewTranscriptBeforeSend": {
+          "type": "boolean",
+          "description": "Whether voice transcripts wait for manual confirmation."
+        },
+        "accessibilityMode": {
+          "type": "boolean",
+          "description": "Blind Mode / Accessibility Mode toggle."
+        },
+        "highContrast": {
+          "type": "boolean",
+          "description": "High-contrast visual styling toggle."
+        },
+        "largeText": {
+          "type": "boolean",
+          "description": "Larger reading font size toggle."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"],
+          "description": "Color theme preference."
+        },
+        "profileCompleted": {
+          "type": "boolean",
+          "description": "Whether first-time post-login profile setup has been completed."
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Whether initial welcome flow has been completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile or settings update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "learnerName",
+        "gradeLevel",
+        "language",
+        "conversationStyle",
+        "learningGoals",
+        "interests",
+        "speechSpeed",
+        "voiceOutputEnabled",
+        "autoListenEnabled",
+        "reviewTranscriptBeforeSend",
+        "accessibilityMode",
+        "highContrast",
+        "largeText",
+        "theme",
+        "profileCompleted",
+        "onboardingCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LearningProgress": {
+      "title": "LearningProgress",
+      "description": "Per-account learning progress summary including streak, study minutes, and lesson completion lists.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completedLessonIds": {
+          "type": "array",
+          "description": "Up to 100 completed lesson IDs."
+        },
+        "inProgressLessonIds": {
+          "type": "array",
+          "description": "Up to 100 in-progress lesson IDs."
+        },
+        "lastLessonId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "dailyStreak": {
+          "type": "integer"
+        },
+        "todayMinutes": {
+          "type": "integer"
+        },
+        "dailyGoalMinutes": {
+          "type": "integer"
+        },
+        "totalMinutes": {
+          "type": "integer"
+        },
+        "weeklyMinutes": {
+          "type": "array",
+          "description": "Fixed 7-day study minutes breakdown."
+        },
+        "recentActivities": {
+          "type": "array",
+          "description": "Up to 20 recent learning activity entries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "completedLessonIds",
+        "inProgressLessonIds",
+        "lastLessonId",
+        "dailyStreak",
+        "todayMinutes",
+        "dailyGoalMinutes",
+        "totalMinutes",
+        "weeklyMinutes",
+        "recentActivities",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuizResultRecord": {
+      "title": "QuizResultRecord",
+      "description": "Immutable quiz attempt score record strictly owned by a single user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "quizId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "quizTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "score": {
+          "type": "integer"
+        },
+        "incorrectCount": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "percentage": {
+          "type": "integer"
+        },
+        "completedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "quizId",
+        "quizTitle",
+        "subject",
+        "score",
+        "incorrectCount",
+        "total",
+        "percentage",
+        "completedAt",
+        "createdAt"
+      ]
+    },
+    "CustomLessonRecord": {
+      "title": "CustomLessonRecord",
+      "description": "AI-generated or translated lesson stored in native Firestore map format for a specific user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["Beginner", "Intermediate", "Advanced"]
+        },
+        "estimatedMinutes": {
+          "type": "integer"
+        },
+        "objectives": {
+          "type": "array"
+        },
+        "quizId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "isAiGenerated": {
+          "type": "boolean"
+        },
+        "recommended": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "content": {
+          "type": "object",
+          "description": "Map of language codes to localized lesson content objects."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "id",
+        "title",
+        "subject",
+        "topic",
+        "difficulty",
+        "estimatedMinutes",
+        "objectives",
+        "quizId",
+        "content",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessageRecord": {
+      "title": "ChatMessageRecord",
+      "description": "Immutable AI Tutor conversation message strictly scoped to a single user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "language": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12
+        },
+        "responseStyle": {
+          "type": "string",
+          "enum": ["auto", "thanglish"]
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "inputMethod": {
+          "type": "string",
+          "enum": ["text", "voice", "suggestion"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "id",
+        "role",
+        "text",
+        "language",
+        "timestamp",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Owner-only user profile (Google identity, learning goals, interests) and personalized app settings."
+    },
+    "/users/{userId}/progress/{progressId}": {
+      "schema": { "$ref": "#/entities/LearningProgress" },
+      "description": "Owner-only learning progress summary document (progressId = 'summary')."
+    },
+    "/users/{userId}/quizResults/{resultId}": {
+      "schema": { "$ref": "#/entities/QuizResultRecord" },
+      "description": "Owner-only immutable quiz attempt records."
+    },
+    "/users/{userId}/customLessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/CustomLessonRecord" },
+      "description": "Owner-only AI-generated and translated lessons."
+    },
+    "/users/{userId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageRecord" },
+      "description": "Owner-only AI Tutor conversation history messages."
+    }
+  }
+}

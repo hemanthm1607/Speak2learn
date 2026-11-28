@@ -1,11 +1,11 @@
 import 'dotenv/config';
-import express, { NextFunction, Request, Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   AiServiceError,
-  ServerLanguageCode,
-  TutorRequestParams,
+  type ServerLanguageCode,
+  type TutorRequestParams,
   generateQuizRecommendations,
   generateStructuredLesson,
   generateStructuredQuiz,
@@ -81,13 +81,59 @@ async function startServer() {
   });
   app.use(express.json({ limit: '12mb' }));
 
+  // Lightweight sliding-window per-IP rate limiter for AI POST endpoints
+  const RATE_LIMIT_WINDOW_MS = 60_000;
+  const RATE_LIMIT_MAX_REQUESTS = 120;
+  const rateBuckets = new Map<string, number[]>();
+
+  const aiRateLimiter = (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== 'POST') return next();
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const windowStart = now - RATE_LIMIT_WINDOW_MS;
+    const timestamps = (rateBuckets.get(clientIp) ?? []).filter((ts) => ts > windowStart);
+
+    if (timestamps.length >= RATE_LIMIT_MAX_REQUESTS) {
+      const oldest = timestamps[0] ?? now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many requests. Please wait a moment and try again.',
+        code: 'RATE_LIMIT',
+        retryAfterSeconds: retryAfterSec,
+      });
+    }
+
+    timestamps.push(now);
+    rateBuckets.set(clientIp, timestamps);
+    // Keep memory bounded if many unique IPs hit the server
+    if (rateBuckets.size > 2000) {
+      for (const [ip, list] of rateBuckets.entries()) {
+        if (list.every((ts) => ts <= windowStart)) {
+          rateBuckets.delete(ip);
+        }
+      }
+    }
+    return next();
+  };
+
+  app.use('/api/ai', aiRateLimiter);
+
+  const buildHealthPayload = () => ({
+    ok: true,
+    configured: isGeminiConfigured(),
+    authRequired: true,
+    demoModeSupported: true,
+    supportedLanguages: SUPPORTED_LANGUAGE_CODES,
+  });
+
   // 1. Health / Configuration status (never exposes secrets)
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json(buildHealthPayload());
+  });
+
   app.get('/api/ai/status', (_req: Request, res: Response) => {
-    res.json({
-      configured: isGeminiConfigured(),
-      authRequired: true,
-      supportedLanguages: SUPPORTED_LANGUAGE_CODES,
-    });
+    res.json(buildHealthPayload());
   });
 
   const parseTutorRequestBody = (
@@ -179,6 +225,7 @@ async function startServer() {
       return res.status(400).json({ error: parsed.error, code: 'BAD_REQUEST' });
     }
 
+    req.socket?.setNoDelay?.(true);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('Connection', 'keep-alive');

@@ -1,7 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
-  ConversationStyle,
-  LanguageCode,
+  type ConversationStyle,
+  type LanguageCode,
   SUPPORTED_LANGUAGE_CODES,
   detectConversationalLanguageCue,
   getLanguageOption,
@@ -41,6 +41,8 @@ const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const FALLBACK_TTS_MODEL = 'gemini-3.8-flash-tts';
 const TTS_API_VERSION = 'v1beta';
 const REQUEST_TIMEOUT_MS = 22_000;
+const FIRST_TOKEN_TIMEOUT_MS = 9_000;
+const STREAM_CHUNK_TIMEOUT_MS = 18_000;
 const TTS_TIER_TIMEOUT_MS = 22_000;
 
 let cachedClient: GoogleGenAI | null = null;
@@ -48,14 +50,14 @@ let cachedTtsClient: GoogleGenAI | null = null;
 
 export function isGeminiConfigured(): boolean {
   const key = process.env.GEMINI_API_KEY?.trim();
-  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+  return Boolean(key && key !== 'MY_GEMINI_API_KEY' && key !== 'your_gemini_api_key_here');
 }
 
 function getValidatedApiKey(): string {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey === 'your_gemini_api_key_here') {
     throw new AiServiceError(
-      'Gemini API key is not configured on the server. Please add GEMINI_API_KEY in Settings > Secrets.',
+      'Key not set: GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in your environment to enable live AI responses.',
       503,
       'MISSING_API_KEY'
     );
@@ -622,16 +624,16 @@ export function prepareTutorRequest(params: TutorRequestParams): PreparedTutorRe
     .filter(Boolean)
     .join('\n');
 
-  // Keep up to 14 recent turns (7 exchanges) so conversation memory (names, nicknames,
-  // follow-ups) remains intact while trimming older verbose turns to keep prompt latency low.
-  const slicedHistory = params.history.slice(-14);
-  const recentThreshold = Math.max(0, slicedHistory.length - 6);
+  // Keep up to 10 recent turns (5 exchanges) so conversation memory (names, nicknames,
+  // follow-ups) remains intact while trimming older verbose turns to keep TTFT fast.
+  const slicedHistory = params.history.slice(-10);
+  const recentThreshold = Math.max(0, slicedHistory.length - 4);
   const recentHistory = slicedHistory.map((turn, idx) => ({
     role: (turn.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
     parts: [
       {
-        text: idx < recentThreshold && turn.text.length > 1000
-          ? `${turn.text.slice(0, 997)}...`
+        text: idx < recentThreshold && turn.text.length > 600
+          ? `${turn.text.slice(0, 597)}...`
           : turn.text,
       },
     ],
@@ -698,27 +700,70 @@ export async function streamTutorReply(
   },
   signal?: AbortSignal
 ): Promise<TutorReplyResult> {
+  const startedAt = Date.now();
   const ai = getClient();
   const prepared = prepareTutorRequest(params);
+  const prepareMs = Date.now() - startedAt;
   callbacks.onMeta?.(prepared.meta);
 
-  const runStream = async (useFallback: boolean): Promise<string> => {
-    const stream = await ai.models.generateContentStream({
-      model: useFallback ? FALLBACK_TEXT_MODEL : TEXT_MODEL,
-      contents: prepared.contents,
-      config: {
-        systemInstruction: prepared.systemInstruction,
-        ...(useFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
-      },
+  const nextWithTimeout = <T>(
+    iterator: AsyncIterator<T>,
+    timeoutMs: number
+  ): Promise<IteratorResult<T>> =>
+    new Promise<IteratorResult<T>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new AiServiceError('Stream timed out waiting for AI token.', 504, 'TIMEOUT'));
+      }, timeoutMs);
+      iterator.next().then(
+        (res) => {
+          clearTimeout(timer);
+          resolve(res);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
     });
 
+  let ttftMs: number | null = null;
+  let modelUsed = TEXT_MODEL;
+
+  const runStream = async (useFallback: boolean): Promise<string> => {
+    const model = useFallback ? FALLBACK_TEXT_MODEL : TEXT_MODEL;
+    modelUsed = model;
+    const stream = await Promise.race([
+      ai.models.generateContentStream({
+        model,
+        contents: prepared.contents,
+        config: {
+          systemInstruction: prepared.systemInstruction,
+          ...(useFallback ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new AiServiceError('Timed out connecting to AI stream.', 504, 'TIMEOUT')),
+          FIRST_TOKEN_TIMEOUT_MS
+        )
+      ),
+    ]);
+
+    const iterator = stream[Symbol.asyncIterator]();
     let accumulated = '';
-    for await (const chunk of stream) {
+    while (true) {
       if (signal?.aborted) {
+        await iterator.return?.(undefined).catch(() => undefined);
         throw new AiServiceError('Request was cancelled.', 499, 'CANCELLED');
       }
-      const delta = chunk.text ?? '';
+      const timeoutMs = accumulated.length === 0 ? FIRST_TOKEN_TIMEOUT_MS : STREAM_CHUNK_TIMEOUT_MS;
+      const step = await nextWithTimeout(iterator, timeoutMs);
+      if (step.done) break;
+      const delta = step.value.text ?? '';
       if (delta) {
+        if (ttftMs === null) {
+          ttftMs = Date.now() - startedAt;
+        }
         accumulated += delta;
         callbacks.onChunk(delta);
       }
@@ -727,17 +772,40 @@ export async function streamTutorReply(
   };
 
   let finalReply = '';
+  let emittedAnyChunk = false;
+  const wrappedOnChunk = callbacks.onChunk;
+  const originalCallbacks = callbacks;
+  // Track whether primary emitted partial text before failing so we never duplicate partial replies
+  const trackingRunPrimary = async (): Promise<string> => {
+    const prevOnChunk = originalCallbacks.onChunk;
+    originalCallbacks.onChunk = (delta: string) => {
+      emittedAnyChunk = true;
+      prevOnChunk(delta);
+    };
+    try {
+      return await runStream(false);
+    } finally {
+      originalCallbacks.onChunk = wrappedOnChunk;
+    }
+  };
+
   try {
-    finalReply = await runStream(false);
+    finalReply = await trackingRunPrimary();
   } catch (err) {
     if (signal?.aborted) {
       throw new AiServiceError('Request was cancelled.', 499, 'CANCELLED');
     }
     const classified = classifyError(err);
-    if (classified.status === 400 || classified.status === 403 || classified.status === 503) {
+    if (
+      emittedAnyChunk ||
+      classified.status === 400 ||
+      classified.status === 403 ||
+      classified.status === 503 ||
+      classified.code === 'QUOTA_EXHAUSTED'
+    ) {
       throw classified;
     }
-    // Primary stream failed before finishing -> retry once with fallback model
+    // Primary stream failed or stalled before yielding any token -> fail over cleanly to fast fallback model
     try {
       finalReply = await runStream(true);
     } catch (fallbackErr) {
@@ -748,6 +816,16 @@ export async function streamTutorReply(
   if (!finalReply) {
     throw new AiServiceError('The AI assistant returned an empty response. Please try again.', 502, 'EMPTY_RESPONSE');
   }
+
+  console.info('[Speak2Learn Tutor Stream]', {
+    model: modelUsed,
+    lang: prepared.meta.responseLanguage,
+    switched: Boolean(prepared.meta.switchedLanguage),
+    prepareMs,
+    ttftMs: ttftMs ?? Date.now() - startedAt,
+    totalMs: Date.now() - startedAt,
+    chars: finalReply.length,
+  });
 
   return {
     reply: finalReply,

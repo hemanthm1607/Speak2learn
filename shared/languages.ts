@@ -80,7 +80,42 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     dir: 'ltr',
     group: 'major-indian',
     scriptName: 'Latin',
-    aliases: ['english', 'eng', 'ஆங்கிலம்', 'अंग्रेजी', 'अंग्रेज़ी', 'inglish', 'en-in', 'en-us'],
+    aliases: [
+      'english',
+      'eng',
+      'ஆங்கிலம்',
+      'ஆங்கிலத்திற்கு',
+      'ஆங்கிலத்துக்கு',
+      'ஆங்கிலத்தில்',
+      'ஆங்கில',
+      'இங்கிலீஷ்',
+      'அங்க்ரேஜி',
+      'अंग्रेजी',
+      'अंग्रेज़ी',
+      'इंग्लिश',
+      'ఇంగ్లీష్',
+      'ఆంగ్లం',
+      'ഇംഗ്ലീഷ്',
+      'ಇಂಗ್ಲಿಷ್',
+      'ইংরেজি',
+      'इंग्रजी',
+      'અંગ્રેજી',
+      'ਅੰਗਰੇਜ਼ੀ',
+      'انگریزی',
+      'الإنجليزية',
+      'inglés',
+      'ingles',
+      'anglais',
+      'englisch',
+      'inglês',
+      '英语',
+      '英語',
+      '영어',
+      'английский',
+      'inglish',
+      'en-in',
+      'en-us',
+    ],
     capabilities: { ui: 'full', ai: 'full', stt: 'web-speech', tts: 'browser-dependent' },
     description: 'Clear Indian-friendly English for all subjects & voice commands.',
     sampleVoicePhrase: 'Explain photosynthesis with a simple example',
@@ -94,7 +129,27 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     dir: 'ltr',
     group: 'major-indian',
     scriptName: 'Devanagari',
-    aliases: ['hindi', 'हिन्दी', 'हिंदी', 'இந்தி', 'hin', 'hi-in'],
+    aliases: [
+      'hindi',
+      'हिन्दी',
+      'हिंदी',
+      'இந்தி',
+      'இந்திக்கு',
+      'இந்தியில்',
+      'ஹிந்தி',
+      'ஹிந்திக்கு',
+      'ஹிந்தியில்',
+      'హిందీ',
+      'ഹിന്ദി',
+      'ಹಿಂದಿ',
+      'হিন্দি',
+      'हिन्दीत',
+      'હિન્દી',
+      'ਹਿੰਦੀ',
+      'ہندی',
+      'hin',
+      'hi-in',
+    ],
     capabilities: { ui: 'full', ai: 'full', stt: 'web-speech', tts: 'browser-dependent' },
     description: 'स्पष्ट और सरल हिन्दी में सभी विषय और वॉइस सहायता।',
     sampleVoicePhrase: 'प्रकाश संश्लेषण को आसान भाषा में समझाओ',
@@ -108,7 +163,22 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     dir: 'ltr',
     group: 'major-indian',
     scriptName: 'Tamil',
-    aliases: ['tamil', 'தமிழ்', 'तमिल', 'tam', 'ta-in'],
+    aliases: [
+      'tamil',
+      'தமிழ்',
+      'தமிழுக்கு',
+      'தமிழில்',
+      'தமிழ்ல',
+      'தமிழாக',
+      'तमिल',
+      'తమిళం',
+      'തമിഴ്',
+      'ತಮಿಳು',
+      'তামিল',
+      'તમિલ',
+      'tam',
+      'ta-in',
+    ],
     capabilities: { ui: 'full', ai: 'full', stt: 'web-speech', tts: 'browser-dependent' },
     description: 'எளிமையான தமிழ் விளக்கங்கள் மற்றும் குரல் வழிகாட்டி.',
     sampleVoicePhrase: 'ஒளிச்சேர்க்கையை எளிமையாக விளக்கு',
@@ -122,7 +192,20 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     dir: 'ltr',
     group: 'major-indian',
     scriptName: 'Telugu',
-    aliases: ['telugu', 'తెలుగు', 'तेलुगु', 'தெலுங்கு', 'tel', 'te-in'],
+    aliases: [
+      'telugu',
+      'తెలుగు',
+      'తెలుగులోకి',
+      'తెలుగులో',
+      'तेलुगु',
+      'தெலுங்கு',
+      'தெலுங்குக்கு',
+      'தெலுங்கில்',
+      'തെലുങ്ക്',
+      'ತೆಲುಗು',
+      'tel',
+      'te-in',
+    ],
     capabilities: { ui: 'full', ai: 'full', stt: 'web-speech', tts: 'browser-dependent' },
     description: 'సులభమైన తెలుగులో పాఠాలు, క్విజ్‌లు మరియు AI ట్యూటర్.',
     sampleVoicePhrase: 'కిరణజన్య సంయోగక్రియను సులభంగా వివరించండి',
@@ -136,7 +219,18 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     dir: 'ltr',
     group: 'major-indian',
     scriptName: 'Malayalam',
-    aliases: ['malayalam', 'മലയാളം', 'मलयालम', 'மலையாளம்', 'mal', 'ml-in'],
+    aliases: [
+      'malayalam',
+      'മലയാളം',
+      'മലയാളത്തിലേക്ക്',
+      'മലയാളത്തിൽ',
+      'मलयालम',
+      'மலையாளம்',
+      'மலையாளத்திற்கு',
+      'மலையாளத்தில்',
+      'mal',
+      'ml-in',
+    ],
     capabilities: { ui: 'full', ai: 'full', stt: 'web-speech', tts: 'browser-dependent' },
     description: 'ലളിതമായ മലയാളത്തിൽ പാഠങ്ങളും AI ട്യൂട്ടറും.',
     sampleVoicePhrase: 'പ്രകാശസംശ്ലേഷണം ലളിതമായി വിശദീകരിക്കൂ',
@@ -150,7 +244,18 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     dir: 'ltr',
     group: 'major-indian',
     scriptName: 'Kannada',
-    aliases: ['kannada', 'ಕನ್ನಡ', 'कन्नड़', 'கன்னடம்', 'kan', 'kn-in'],
+    aliases: [
+      'kannada',
+      'ಕನ್ನಡ',
+      'ಕನ್ನಡಕ್ಕೆ',
+      'ಕನ್ನಡದಲ್ಲಿ',
+      'कन्नड़',
+      'கன்னடம்',
+      'கன்னடத்திற்கு',
+      'கன்னடத்தில்',
+      'kan',
+      'kn-in',
+    ],
     capabilities: { ui: 'full', ai: 'full', stt: 'web-speech', tts: 'browser-dependent' },
     description: 'ಸರಳ ಕನ್ನಡದಲ್ಲಿ ಪಾಠಗಳು, ರಸಪ್ರಶ್ನೆಗಳು ಮತ್ತು AI ಟ್ಯೂಟರ್.',
     sampleVoicePhrase: 'ದ್ಯುತಿಸಂಶ್ಲೇಷಣೆಯನ್ನು ಸರಳವಾಗಿ ವಿವರಿಸಿ',
@@ -736,6 +841,8 @@ export function isThanglishText(text: string): boolean {
 export interface ConversationalLanguageCue {
   /** Set ONLY when the user explicitly requests switching the conversation/app language */
   explicitSwitchTo: LanguageCode | null;
+  /** True when the user issued an explicit app-wide language-change command (in any supported script/language) */
+  isHardLanguageSwitch: boolean;
   /** Whether the user is writing in or explicitly requesting Thanglish */
   wantsThanglish: boolean;
   /** Set when the user explicitly wants to learn/practice a target language */
@@ -759,7 +866,12 @@ export function detectConversationalLanguageCue(prompt: string): ConversationalL
 
   const isTranslationRequest =
     /\b(?:translate|translation|meaning in|say .+ in|how do you say)\b/i.test(lower) ||
-    /மொழிபெயர்|अनुवाद/.test(text);
+    /மொழிபெயர்|अनुवाद|అనువదించు|വിവർത്തനം|ಅನುವಾದ|অনুবাদ/.test(text);
+
+  const isNegatedLanguageSwitch =
+    /\b(?:don'?t|do\s+not|won'?t|never|stop)\s+(?:change|switch|set)\s+(?:the\s+|my\s+)?language\b/i.test(
+      lower
+    ) || /(?:மாற்ற\s*வேண்டாம்|மாத்த\s*வேண்டாம்|मत\s*बदलो|మార్చవద్దు|മാറ്റേണ്ട)/.test(text);
 
   // Detect non-Latin script in the user's input (e.g. Tamil "எப்படி இருக்க?", Hindi "मुझे हिंदी सिखाओ।")
   const detectedInputScriptLanguage = detectScriptLanguageFromText(text);
@@ -771,34 +883,86 @@ export function detectConversationalLanguageCue(prompt: string): ConversationalL
 
   const naturalThanglish = isThanglishText(text);
 
+  // Explicit app-wide language-change commands in English & native scripts
+  // (e.g. "Change language to English", "மொழியை ஆங்கிலத்திற்கு மாற்று", "भाषा अंग्रेजी में बदलो",
+  // "భాషను ఇంగ్లీష్‌లోకి మార్చు", "ഭാഷ ഇംഗ്ലീഷിലേക്ക് മാറ്റുക", "ಭಾಷೆಯನ್ನು ಇಂಗ್ಲಿಷ್‌ಗೆ ಬದಲಾಯಿಸಿ")
+  const hasHardSwitchIntent =
+    !isTranslationRequest &&
+    !isNegatedLanguageSwitch &&
+    !explicitThanglishRequest &&
+    (/\b(?:change(?:\s+the|\s+my|\s+app)?\s+language|switch(?:\s+the|\s+my|\s+app)?\s+language|set(?:\s+the|\s+my|\s+app)?\s+language|change(?:\s+the|\s+app)?\s+to|switch(?:\s+the|\s+app)?\s+to)\b/i.test(
+      lower
+    ) ||
+      /(?:மொழியை|மொழிக்கு|மொழி\s*மாற்|மாற்று|மாற்றவும்|மாத்து|மாத்துங்க|மாற்றிடு)/.test(text) ||
+      /(?:भाषा|बदलो|बदल\s*दो|बदलें|बदलिए|बदला)/.test(text) ||
+      /(?:భాష|మార్చు|మార్చండి)/.test(text) ||
+      /(?:ഭാഷ|മാറ്റുക|മാറ്റൂ)/.test(text) ||
+      /(?:ಭಾಷೆ|ಬದಲಾಯಿಸಿ|ಬದಲಿಸು)/.test(text) ||
+      /(?:ভাষা|পরিবর্তন)/.test(text) ||
+      /(?:ભાષા|બદલો)/.test(text) ||
+      /(?:ਭਾਸ਼ਾ|ਬਦਲੋ)/.test(text) ||
+      /(?:زبان|تبدیل)/.test(text) ||
+      /(?:اللغة|تغيير|غيّر|غير)/.test(text) ||
+      /\b(?:cambiar(?:\s+el)?\s+idioma|changer(?:\s+la)?\s+langue|sprache.*ändern|mudar(?:\s+o)?\s+idioma)\b/i.test(
+        lower
+      ) ||
+      /(?:切换.*语言|言語.*変更|언어.*변경|переключ.*язык|смени.*язык)/i.test(text));
+
   // Explicit language switch requests:
-  // "Let's speak in Tamil", "English la pesu", "Talk to me in Hindi", "Tamil la pesu", "Switch to Telugu"
+  // "Let's speak in Tamil", "English la pesu", "Talk to me in Hindi", "மொழியை ஆங்கிலத்திற்கு மாற்று"
   let explicitSwitchTo: LanguageCode | null = null;
-  if (!isTranslationRequest && !explicitThanglishRequest) {
-    const switchPatterns = [
-      /(?:let'?s\s+speak|speak(?:\s+to\s+me)?|talk(?:\s+to\s+me)?|reply|respond|chat|converse)\s+(?:in|only\s+in)\s+([a-z\u0900-\u0d7f\u0600-\u06ff]+)/i,
-      /(?:change(?:\s+my)?\s+language\s+to|switch(?:\s+language)?\s+to|set\s+language\s+to)\s+([a-z\u0900-\u0d7f\u0600-\u06ff]+)/i,
-      /\b([a-z]+)\s+la\s+(?:pesu|pesunga|sollu|sollunga|explain\s+pannu|reply\s+pannu)\b/i,
-      /\b([a-z]+)\s+lo\s+(?:matladu|cheppu|vivarinchu|explain\s+cheyyi|reply\s+ivvu)\b/i,
-      /\b([a-z]+)\s+(?:mein|me)\s+(?:baat\s+karo|bolo|samjhao)\b/i,
+  let isHardLanguageSwitch = false;
+  if (!isTranslationRequest && !isNegatedLanguageSwitch && !explicitThanglishRequest) {
+    const hardPatterns = [
+      /(?:change(?:\s+the|\s+my|\s+app)?\s+language\s+to|switch(?:\s+the|\s+my|\s+app)?\s+language\s+to|set(?:\s+the|\s+my|\s+app)?\s+language\s+to|switch\s+to|change\s+to)\s+([a-z\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff\u0900-\u0d7f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+)/i,
     ];
-    for (const pat of switchPatterns) {
+    for (const pat of hardPatterns) {
       const m = lower.match(pat);
       if (m?.[1]) {
         const found = findLanguageByQuery(m[1]);
         if (found) {
           explicitSwitchTo = found.code;
+          isHardLanguageSwitch = true;
           break;
         }
       }
     }
+
+    // Native-script hard language change commands (e.g. "மொழியை ஆங்கிலத்திற்கு மாற்று")
+    if (!explicitSwitchTo && hasHardSwitchIntent) {
+      const found = findLanguageByQuery(text);
+      if (found) {
+        explicitSwitchTo = found.code;
+        isHardLanguageSwitch = true;
+      }
+    }
+
+    if (!explicitSwitchTo) {
+      const conversationalSwitchPatterns = [
+        /(?:let'?s\s+speak|speak(?:\s+to\s+me)?|talk(?:\s+to\s+me)?|reply|respond|chat|converse)\s+(?:in|only\s+in)\s+([a-z\u00c0-\u024f\u0900-\u0d7f\u0600-\u06ff]+)/i,
+        /\b([a-z]+)\s+la\s+(?:pesu|pesunga|sollu|sollunga|explain\s+pannu|reply\s+pannu)\b/i,
+        /\b([a-z]+)\s+lo\s+(?:matladu|cheppu|vivarinchu|explain\s+cheyyi|reply\s+ivvu)\b/i,
+        /\b([a-z]+)\s+(?:mein|me)\s+(?:baat\s+karo|bolo|samjhao)\b/i,
+      ];
+      for (const pat of conversationalSwitchPatterns) {
+        const m = lower.match(pat);
+        if (m?.[1]) {
+          const found = findLanguageByQuery(m[1]);
+          if (found) {
+            explicitSwitchTo = found.code;
+            break;
+          }
+        }
+      }
+    }
+
     if (!explicitSwitchTo) {
       if (lower.includes('தமிழில் பேசு') || lower.includes('தமிழ்ல பேசு')) explicitSwitchTo = 'ta';
       else if (lower.includes('తెలుగులో మాట్లాడు') || lower.includes('తెలుగులో చెప్పు')) explicitSwitchTo = 'te';
       else if (lower.includes('हिंदी में बात') || lower.includes('हिन्दी में बात') || lower.includes('हिंदी में बोलो')) explicitSwitchTo = 'hi';
       else if (lower.includes('മലയാളത്തിൽ സംസാരിക്കൂ')) explicitSwitchTo = 'ml';
       else if (lower.includes('ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡಿ')) explicitSwitchTo = 'kn';
-      else if (lower.includes('ஆங்கிலத்தில் பேசு') || lower.includes('ఇంగ్లీష్‌లో మాట్లాడు')) explicitSwitchTo = 'en';
+      else if (lower.includes('ஆங்கிலத்தில் பேசு') || lower.includes('ஆங்கிலத்துல பேசு') || lower.includes('ఇంగ్లీష్‌లో మాట్లాడు') || lower.includes('अंग्रेजी में बात') || lower.includes('इंग्लिश में बात')) explicitSwitchTo = 'en';
     }
   }
 
@@ -898,6 +1062,7 @@ export function detectConversationalLanguageCue(prompt: string): ConversationalL
 
   return {
     explicitSwitchTo,
+    isHardLanguageSwitch,
     wantsThanglish,
     targetLearningLanguage,
     turnExplanationLanguage: explicitSwitchTo ?? turnExplanationLanguage,

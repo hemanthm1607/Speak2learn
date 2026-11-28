@@ -82,7 +82,7 @@ class AppErrorBoundary extends React.Component<
 }
 
 const Speak2LearnRouter: React.FC = () => {
-  const { authReady, firebaseUser } = useAuth();
+  const { authReady, firebaseUser, isDemoMode } = useAuth();
   const {
     currentPage,
     settings,
@@ -111,8 +111,8 @@ const Speak2LearnRouter: React.FC = () => {
     );
   }
 
-  // 2. Unauthenticated -> Genuine Google Sign-In Screen
-  if (!firebaseUser) {
+  // 2. Unauthenticated & not in Demo Mode -> Genuine Google Sign-In + Demo Mode Entry Screen
+  if (!firebaseUser && !isDemoMode) {
     return (
       <>
         <LoginPage />
@@ -121,8 +121,8 @@ const Speak2LearnRouter: React.FC = () => {
     );
   }
 
-  // 3. Cloud profile load error recovery
-  if (userDataError) {
+  // 3. Cloud profile load error recovery (signed-in users only)
+  if (firebaseUser && userDataError) {
     return (
       <div className="min-h-screen bg-[#F8F9FC] dark:bg-[#0B0F1A] flex items-center justify-center p-6">
         <div className="max-w-md w-full p-6 rounded-2xl bg-white dark:bg-[#131926] border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm">
@@ -160,8 +160,8 @@ const Speak2LearnRouter: React.FC = () => {
     );
   }
 
-  // 4. First-Time Signed-In User -> Profile Setup Screen
-  if (!settings.profileCompleted) {
+  // 4. First-Time Signed-In User -> Profile Setup Screen (Demo Mode goes straight to workspace)
+  if (firebaseUser && !settings.profileCompleted) {
     return (
       <>
         <ProfileSetupPage />

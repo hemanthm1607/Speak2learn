@@ -3,6 +3,7 @@ import {
   Accessibility,
   AlertCircle,
   BookOpen,
+  Compass,
   Globe,
   Loader2,
   Mic,
@@ -37,8 +38,15 @@ const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' })
 );
 
 export const LoginPage: React.FC = () => {
-  const { signInWithGoogle, authBusy, authError, clearAuthError } = useAuth();
-  const { settings, updateSettings } = useApp();
+  const {
+    signInWithGoogle,
+    enterDemoMode,
+    isFirebaseConfigured,
+    authBusy,
+    authError,
+    clearAuthError,
+  } = useAuth();
+  const { aiConfigured, settings, updateSettings } = useApp();
   const activeLang = getLanguageOption(settings.language);
 
   const handleGoogleSignIn = async () => {
@@ -200,6 +208,47 @@ export const LoginPage: React.FC = () => {
                 )}
               </button>
 
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
+                <span className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  or evaluate immediately
+                </span>
+                <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
+              </div>
+
+              <button
+                type="button"
+                onClick={enterDemoMode}
+                className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 min-h-[48px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-xs transition-colors cursor-pointer"
+              >
+                <Compass className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Explore Prototype (Demo Mode)</span>
+              </button>
+
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                No sign-in or API key required for Demo Mode — explore voice navigation,{' '}
+                {SUPPORTED_LANGUAGES.length}-language UI switching, built-in lessons, starter quizzes,
+                and Blind Mode right away.
+              </p>
+
+              {(aiConfigured === false || !isFirebaseConfigured) && (
+                <div
+                  role="status"
+                  className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-xs text-amber-900 dark:text-amber-200 space-y-1"
+                >
+                  <p className="font-semibold">Local / Zero-Key Environment Notice</p>
+                  <p className="leading-relaxed">
+                    {aiConfigured === false
+                      ? 'Key not set — live Gemini AI chat and generation will stay paused until the server API key is configured.'
+                      : null}
+                    {aiConfigured === false && !isFirebaseConfigured ? ' ' : null}
+                    {!isFirebaseConfigured
+                      ? 'Firebase auth key not set — use Demo Mode above.'
+                      : null}
+                  </p>
+                </div>
+              )}
+
               <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-2.5 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex items-center gap-2">
                   <Globe className="w-4 h-4 text-indigo-500 shrink-0" aria-hidden="true" />
@@ -211,8 +260,8 @@ export const LoginPage: React.FC = () => {
                   </span>
                 </div>
                 <p className="leading-relaxed">
-                  First-time learners will complete a quick 1-step profile setup. Returning learners
-                  go directly to their saved workspace.
+                  First-time signed-in learners complete a quick 1-step profile setup. Returning learners
+                  go directly to their cloud-synced workspace.
                 </p>
               </div>
             </section>

@@ -55,7 +55,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     toastMessage,
     srAnnouncement,
   } = useApp();
-  const { account } = useAuth();
+  const { account, isDemoMode } = useAuth();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -199,6 +199,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
         {/* Learner Account Footer Summary */}
         <div className="p-4 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
+          {isDemoMode && !account && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+              Demo Mode · Local Session
+            </div>
+          )}
           <div className="flex items-center gap-2.5 min-w-0">
             {account?.photoURL ? (
               <img
@@ -222,7 +227,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                {account?.email || settings.gradeLevel}
+                {account?.email || (isDemoMode ? 'Demo Mode (no cloud sync)' : settings.gradeLevel)}
               </p>
             </div>
           </div>
@@ -232,7 +237,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-700 dark:hover:text-red-300 hover:border-red-200 dark:hover:border-red-900 transition-colors cursor-pointer whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>Sign out</span>
+            <span>{isDemoMode && !account ? 'Exit Demo / Sign in' : 'Sign out'}</span>
           </button>
         </div>
       </aside>
@@ -432,6 +437,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
             {/* Mobile Drawer Account & Sign Out Footer */}
             <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              {isDemoMode && !account && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                  Demo Mode · Local Session
+                </div>
+              )}
               <div className="flex items-center gap-2.5 min-w-0">
                 {account?.photoURL ? (
                   <img
@@ -450,7 +460,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     {settings.learnerName}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {account?.email || settings.gradeLevel}
+                    {account?.email || (isDemoMode ? 'Demo Mode (no cloud sync)' : settings.gradeLevel)}
                   </p>
                 </div>
               </div>
@@ -463,7 +473,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Sign out</span>
+                <span>{isDemoMode && !account ? 'Exit Demo / Sign in' : 'Sign out'}</span>
               </button>
             </div>
           </div>

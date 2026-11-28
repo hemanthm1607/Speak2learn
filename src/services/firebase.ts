@@ -1,13 +1,45 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { type FirebaseApp, initializeApp } from 'firebase/app';
+import { type Auth, getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { type Firestore, doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+function hasValidFirebaseConfig(cfg: Record<string, unknown> | undefined): boolean {
+  if (!cfg) return false;
+  const apiKey = typeof cfg.apiKey === 'string' ? cfg.apiKey.trim() : '';
+  const projectId = typeof cfg.projectId === 'string' ? cfg.projectId.trim() : '';
+  if (!apiKey || !projectId) return false;
+  if (
+    projectId === 'remixed-project-id' ||
+    projectId.startsWith('your_') ||
+    apiKey.startsWith('your_') ||
+    apiKey === 'YOUR_FIREBASE_API_KEY'
+  ) {
+    return false;
+  }
+  return true;
+}
 
-// CRITICAL: Pass firebaseConfig.firestoreDatabaseId so Firestore connects to the provisioned database
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+export const isFirebaseConfigured = hasValidFirebaseConfig(
+  firebaseConfig as unknown as Record<string, unknown>
+);
+
+let appInstance: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    appInstance = initializeApp(firebaseConfig);
+    // CRITICAL: Pass firebaseConfig.firestoreDatabaseId so Firestore connects to the provisioned database
+    dbInstance = getFirestore(appInstance, firebaseConfig.firestoreDatabaseId);
+    authInstance = getAuth(appInstance);
+  } catch (err) {
+    console.error('[Speak2Learn] Firebase initialization failed:', err);
+  }
+}
+
+export const db = dbInstance as Firestore;
+export const auth = authInstance as Auth;
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
@@ -45,16 +77,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const currentUser = authInstance?.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: currentUser?.uid,
+      email: currentUser?.email,
+      emailVerified: currentUser?.emailVerified,
+      isAnonymous: currentUser?.isAnonymous,
+      tenantId: currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -67,8 +100,9 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (!dbInstance) return;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(dbInstance, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');

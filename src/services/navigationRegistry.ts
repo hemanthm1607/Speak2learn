@@ -947,13 +947,14 @@ export function detectAppActionInMessage(
   const parsed = parseDeterministicVoiceCommand(rawText, currentPage, customLessons);
   if (!parsed) return null;
 
-  // Inside chat, let conversational language switches go to /api/ai/tutor so
-  // the assistant switches the language AND replies warmly in that language.
+  // Inside chat, execute explicit app-wide language-change commands in ANY supported
+  // language immediately (e.g., "Change language to English", "மொழியை ஆங்கிலத்திற்கு மாற்று",
+  // "भाषा अंग्रेजी में बदलो"), while letting casual switches ("Let's speak in Tamil",
+  // "English la pesu") flow to /api/ai/tutor so the assistant switches the global app
+  // language AND replies warmly in the new language in one turn.
   if (parsed.type === 'SET_LANGUAGE') {
-    const lower = rawText.toLowerCase();
-    const isHardSettingCommand =
-      /\b(change(?:\s+my)?\s+language|set\s+language|switch\s+language)\b/.test(lower);
-    if (!isHardSettingCommand) {
+    const cue = detectConversationalLanguageCue(rawText);
+    if (!cue.isHardLanguageSwitch) {
       return null;
     }
   }

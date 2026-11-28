@@ -1,4 +1,4 @@
-import { LanguageCode, SUPPORTED_LANGUAGES, getLanguageOption, normalizeLanguageCode } from './languages.ts';
+import { type LanguageCode, SUPPORTED_LANGUAGES, getLanguageOption, normalizeLanguageCode } from './languages.ts';
 
 export type TtsPrimaryProvider = 'gemini' | 'browser';
 

@@ -16,6 +16,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import {
   SUPPORTED_LANGUAGES,
   getLanguageOption,
@@ -33,11 +34,13 @@ import { speechSynthesisService } from '../services/speechSynthesisService';
 import { LanguageCode, SubjectCategory, TutorMessage } from '../types';
 
 export const AiTutorPage: React.FC = () => {
+  const { isDemoMode, account } = useAuth();
   const {
     aiConfigured,
     speechInputBackend,
     settings,
     updateSettings,
+    setLanguage,
     openLanguagePicker,
     activeLesson,
     customLessons,
@@ -175,7 +178,12 @@ export const AiTutorPage: React.FC = () => {
 
       // 2. For novel/misspelled app-control utterances (e.g., phonetic Blind Mode phrases),
       //    consult Gemini semantic intent classifier before treating as plain chat.
-      if (!appAction && looksLikePotentialAppCommand(trimmed)) {
+      if (
+        !appAction &&
+        !isDemoMode &&
+        aiConfigured !== false &&
+        looksLikePotentialAppCommand(trimmed)
+      ) {
         const recentContext = tutorMessagesRef.current
           .filter((m) => !m.error && m.id !== 'msg-welcome')
           .slice(-4)
@@ -223,12 +231,30 @@ export const AiTutorPage: React.FC = () => {
         return;
       }
 
+      // 2b. Honest Demo Mode / Missing API Key handling (never fake AI or throw raw 401/503 crashes)
+      if (aiConfigured === false || (isDemoMode && !account)) {
+        const noticeText =
+          aiConfigured === false
+            ? 'Key not set: The server AI key is not configured yet, so live Gemini AI replies are paused. Local voice commands (try "Change language to Tamil", "மொழியை ஆங்கிலத்திற்கு மாற்று", "Open quiz", or "Enable blind mode"), built-in lessons, and starter quizzes work immediately.'
+            : 'Demo Mode active: Live Gemini AI chat requires Google Sign-In so server requests are securely authenticated. Local commands (try "Change language to Tamil", "மொழியை ஆங்கிலத்திற்கு மாற்று", "Open quiz", or "Enable blind mode"), built-in lessons, and starter quizzes work right now.';
+        addTutorMessage({
+          id: `ai-notice-${Date.now()}`,
+          role: 'assistant',
+          text: noticeText,
+          language: activeSettings.language,
+          subject: tutorSubject,
+          timestamp: 'Just now',
+        });
+        setResponseStage('idle');
+        return;
+      }
+
       // 3. Full open-ended, multilingual, streaming conversational AI turn.
       //    Text streams token-by-token immediately so the learner reads without waiting,
       //    followed by EXACTLY ONE deduplicated TTS request once the response is complete.
       const historyForApi = tutorMessagesRef.current
         .filter((m) => !m.error && m.id !== 'msg-welcome' && m.text.trim().length > 0)
-        .slice(-14)
+        .slice(-10)
         .map((m) => ({ role: m.role, text: m.text }));
 
       const msgId = `ai-${Date.now()}`;
@@ -236,6 +262,7 @@ export const AiTutorPage: React.FC = () => {
       let streamedText = '';
       let streamLang: LanguageCode = activeSettings.language;
       let streamStyle: 'auto' | 'thanglish' = activeSettings.conversationStyle ?? 'auto';
+      let appliedLanguageSwitch = false;
 
       const requestParams = {
         prompt: trimmed,
@@ -259,6 +286,13 @@ export const AiTutorPage: React.FC = () => {
         onMeta: (meta) => {
           streamLang = meta.responseLanguage;
           streamStyle = meta.responseStyle;
+          if (meta.switchedLanguage && !appliedLanguageSwitch) {
+            appliedLanguageSwitch = true;
+            setLanguage(meta.switchedLanguage, {
+              stopAudio: false,
+              conversationStyle: meta.responseStyle,
+            });
+          }
         },
         onChunk: (delta) => {
           if (!isMountedRef.current || activeTurnIdRef.current !== requestId) return;
@@ -381,13 +415,16 @@ export const AiTutorPage: React.FC = () => {
         setResponseStage('idle');
       }
 
-      // Sync app language / Thanglish style cleanly after TTS has already started
-      if (result.switchedLanguage) {
-        updateSettings({
-          language: result.switchedLanguage,
+      // Sync app language / Thanglish style cleanly if not already applied in onMeta
+      if (result.switchedLanguage && !appliedLanguageSwitch) {
+        setLanguage(result.switchedLanguage, {
+          stopAudio: false,
           conversationStyle: result.responseStyle,
         });
-      } else if (result.responseStyle !== (activeSettings.conversationStyle ?? 'auto')) {
+      } else if (
+        !appliedLanguageSwitch &&
+        result.responseStyle !== (activeSettings.conversationStyle ?? 'auto')
+      ) {
         updateSettings({ conversationStyle: result.responseStyle });
       }
     } catch (err) {
@@ -609,14 +646,16 @@ export const AiTutorPage: React.FC = () => {
         </div>
       )}
 
-      {aiConfigured === false && (
+      {(aiConfigured === false || (isDemoMode && !account)) && (
         <div
           role="alert"
           className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-sm text-amber-900 dark:text-amber-200 flex items-start gap-2.5"
         >
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            Live AI tutoring is currently unavailable because the server AI service is not configured yet. Please check back shortly.
+            {aiConfigured === false
+              ? 'Key not set: The server AI key is not configured yet, so live Gemini AI responses are paused. Local voice commands, 32-language UI switching (try "Change language to Tamil" or "மொழியை ஆங்கிலத்திற்கு மாற்று"), built-in lessons, and starter quizzes work immediately.'
+              : 'Demo Mode: Live Gemini AI chat requires Google Sign-In. Local voice commands, 32-language switching (try "Change language to Tamil" or "மொழியை ஆங்கிலத்திற்கு மாற்று"), built-in lessons, and starter quizzes work right now.'}
           </span>
         </div>
       )}

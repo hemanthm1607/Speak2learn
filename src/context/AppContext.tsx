@@ -241,7 +241,10 @@ interface AppContextValue {
   // Settings & Language
   settings: UserSettings;
   updateSettings: (patch: Partial<UserSettings>) => void;
-  setLanguage: (lang: LanguageCode) => void;
+  setLanguage: (
+    lang: LanguageCode,
+    options?: { stopAudio?: boolean; conversationStyle?: ConversationStyle }
+  ) => void;
   languagePickerOpen: boolean;
   openLanguagePicker: () => void;
   closeLanguagePicker: () => void;
@@ -324,10 +327,34 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { account, signOutUser } = useAuth();
+const UI_LANG_STORAGE_KEY = 'speak2learn_ui_lang';
 
-  const [settings, setSettings] = useState<UserSettings>(() => createDefaultUserSettings(null));
+function readStoredUiLanguage(): LanguageCode {
+  try {
+    const stored = typeof window !== 'undefined' ? window.localStorage.getItem(UI_LANG_STORAGE_KEY) : null;
+    return stored ? normalizeLanguageCode(stored) : 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+function writeStoredUiLanguage(lang: LanguageCode): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(UI_LANG_STORAGE_KEY, lang);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { account, isDemoMode, exitDemoMode, signOutUser } = useAuth();
+
+  const [settings, setSettings] = useState<UserSettings>(() => ({
+    ...createDefaultUserSettings(null),
+    language: readStoredUiLanguage(),
+  }));
   const [progress, setProgress] = useState<LearningProgressState>(() => ({ ...FRESH_USER_PROGRESS }));
   const [customLessons, setCustomLessons] = useState<Lesson[]>([]);
   const [userDataLoading, setUserDataLoading] = useState<boolean>(false);
@@ -362,7 +389,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [exploreSearchQuery, setExploreSearchQuery] = useState('');
 
   const [tutorMessages, setTutorMessages] = useState<TutorMessage[]>(() => [
-    getInitialTutorWelcome('en'),
+    getInitialTutorWelcome(readStoredUiLanguage()),
   ]);
   const [tutorSubject, setTutorSubject] = useState<SubjectCategory>('Physics');
   const [pendingTutorPrompt, setPendingTutorPrompt] = useState<{ prompt: string; nonce: number } | null>(
@@ -451,32 +478,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLastTranscript('');
     setLastVoiceResponse('');
     setVoiceErrorMessage(null);
-    setSettings(createDefaultUserSettings(null));
+    const preferredLang = readStoredUiLanguage();
+    setSettings({
+      ...createDefaultUserSettings(null),
+      language: preferredLang,
+    });
     setProgress({ ...FRESH_USER_PROGRESS });
     setCustomLessons([]);
     setActiveLessonId(LESSONS[0].id);
     setLessonGenerating(false);
     setLessonGenerationError(null);
     setPendingLessonVoiceAction(null);
-    setActiveQuiz(STARTER_QUIZZES[0]);
+    setActiveQuiz(getStarterQuizzesForLanguage(preferredLang)[0]);
     setQuizRequestDraft(null);
     setPendingQuizVoiceAction(null);
     setExploreSelectedSubject('All');
     setExploreSearchQuery('');
     setTutorSubject('Physics');
     setPendingTutorPrompt(null);
-    setTutorMessages([getInitialTutorWelcome('en')]);
+    setTutorMessages([getInitialTutorWelcome(preferredLang)]);
     setHistory(['dashboard']);
     setToastMessage(null);
     setSrAnnouncement('');
   }, []);
 
-  // Hydrate or reset per-user isolated state whenever the signed-in Google UID changes
+  // Hydrate or reset per-user isolated state whenever the signed-in Google UID or Demo Mode changes
   useEffect(() => {
     const seq = ++loadSeqRef.current;
 
     if (!account) {
       resetInMemorySessionState();
+      if (isDemoMode) {
+        const preferredLang = readStoredUiLanguage();
+        setSettings((prev) => ({
+          ...prev,
+          learnerName: 'Demo Learner',
+          gradeLevel: 'General Learner',
+          language: preferredLang,
+          profileCompleted: true,
+          onboardingCompleted: true,
+        }));
+        setActiveQuiz(getStarterQuizzesForLanguage(preferredLang)[0]);
+        setTutorMessages([getInitialTutorWelcome(preferredLang)]);
+      }
       setUserDataError(null);
       setUserDataLoading(false);
       return;
@@ -493,6 +537,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .then((bundle) => {
         if (cancelled || loadSeqRef.current !== seq) return;
         setSettings(bundle.settings);
+        writeStoredUiLanguage(bundle.settings.language);
         setProgress(bundle.progress);
         setCustomLessons(bundle.customLessons);
         setActiveLessonId(bundle.progress.lastLessonId || LESSONS[0].id);
@@ -519,7 +564,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       cancelled = true;
     };
-  }, [account?.uid, loadAttemptNonce, resetInMemorySessionState]);
+  }, [account?.uid, isDemoMode, loadAttemptNonce, resetInMemorySessionState]);
 
   const retryLoadUserData = useCallback(() => {
     setLoadAttemptNonce((n) => n + 1);
@@ -673,23 +718,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const setLanguage = useCallback(
-    (lang: LanguageCode) => {
+    (
+      lang: LanguageCode,
+      options?: { stopAudio?: boolean; conversationStyle?: ConversationStyle }
+    ) => {
       const safe = normalizeLanguageCode(lang);
-      speechRecognitionService.cancel();
-      speechSynthesisService.stop();
-      setIsSpeechPlaying(false);
-      setIsSpeechPaused(false);
-      setInterimTranscript('');
-      setVoiceErrorMessage(null);
-      setVoiceState((prev) => (prev === 'idle' ? prev : 'idle'));
-      setSettings((prev) => ({ ...prev, language: safe, conversationStyle: 'auto' }));
+      const nextStyle = options?.conversationStyle ?? 'auto';
+      const shouldStopAudio = options?.stopAudio !== false;
+
+      if (shouldStopAudio) {
+        speechRecognitionService.cancel();
+        speechSynthesisService.stop();
+        setIsSpeechPlaying(false);
+        setIsSpeechPaused(false);
+        setInterimTranscript('');
+        setVoiceErrorMessage(null);
+        setVoiceState((prev) => (prev === 'idle' ? prev : 'idle'));
+      }
+
+      writeStoredUiLanguage(safe);
+      setSettings((prev) => ({ ...prev, language: safe, conversationStyle: nextStyle }));
       setTutorMessages((prev) =>
         prev.length === 1 && prev[0].id === 'msg-welcome' ? [getInitialTutorWelcome(safe)] : prev
       );
       setActiveQuiz((prev) =>
         isStarterQuizId(prev.id) ? getStarterQuizById(prev.id, safe) : prev
       );
-      persistSettingsPatchToCloud({ language: safe, conversationStyle: 'auto' });
+      persistSettingsPatchToCloud({ language: safe, conversationStyle: nextStyle });
     },
     [persistSettingsPatchToCloud]
   );
@@ -780,8 +835,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signOutAccount = useCallback(async () => {
     resetInMemorySessionState();
     setUserDataError(null);
+    if (isDemoMode && !account) {
+      exitDemoMode();
+      return;
+    }
     await signOutUser();
-  }, [resetInMemorySessionState, signOutUser]);
+  }, [account, exitDemoMode, isDemoMode, resetInMemorySessionState, signOutUser]);
 
   // Speech Output Controls
   const speakText = useCallback(

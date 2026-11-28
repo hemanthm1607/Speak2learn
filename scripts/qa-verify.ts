@@ -563,9 +563,9 @@ async function run() {
       history: longHistory,
     });
     const prepMs = performance.now() - tPrepStart;
-    // 14 history turns + 1 current prompt = 15 contents
-    assert.equal(prepared.contents.length, 15);
-    assert.ok(prepared.contents[0].parts[0].text.length <= 1000, 'Older verbose turns must be trimmed');
+    // 10 history turns + 1 current prompt = 11 contents
+    assert.equal(prepared.contents.length, 11);
+    assert.ok(prepared.contents[0].parts[0].text.length <= 600, 'Older verbose turns must be trimmed');
 
     const tTtsCfgStart = performance.now();
     const ttsCfg = buildGeminiTtsRequest('வணக்கம்! இது வேக சோதனை.', 'ta');
@@ -2049,6 +2049,76 @@ async function run() {
     });
     assert.equal(explicitRecoReq.systemInstruction.includes('Interests: Python, Space'), true);
     assert.equal(explicitRecoReq.systemInstruction.includes('Goals: Complete 12 lessons'), true);
+  });
+
+  await test('Global application-wide language switching: Tamil, Hindi, Telugu, Malayalam, Kannada & English native-script commands + negation/translation guards', () => {
+    const hardSwitchCases: Array<{ input: string; expected: string }> = [
+      { input: 'மொழியை ஆங்கிலத்திற்கு மாற்று', expected: 'en' },
+      { input: 'மொழியை இந்திக்கு மாற்று', expected: 'hi' },
+      { input: 'மொழியை தமிழுக்கு மாற்று', expected: 'ta' },
+      { input: 'भाषा अंग्रेजी में बदलो', expected: 'en' },
+      { input: 'భాషను ఇంగ్లీష్‌లోకి మార్చు', expected: 'en' },
+      { input: 'Change language to Tamil.', expected: 'ta' },
+      { input: 'Switch language to Hindi', expected: 'hi' },
+      { input: 'Switch to English', expected: 'en' },
+    ];
+
+    for (const c of hardSwitchCases) {
+      const cue = detectConversationalLanguageCue(c.input);
+      assert.equal(cue.explicitSwitchTo, c.expected, `Cue should switch to ${c.expected} for "${c.input}"`);
+      assert.equal(cue.isHardLanguageSwitch, true, `Cue should mark hard UI switch for "${c.input}"`);
+
+      const action = detectAppActionInMessage(c.input, 'tutor', []);
+      assert.equal(action?.type, 'SET_LANGUAGE', `Tutor message "${c.input}" must dispatch SET_LANGUAGE`);
+      assert.equal(action?.language, c.expected, `Tutor action language must be ${c.expected} for "${c.input}"`);
+
+      const voiceAction = parseDeterministicVoiceCommand(c.input, 'dashboard', []);
+      assert.equal(voiceAction?.type, 'SET_LANGUAGE', `Voice command "${c.input}" must dispatch SET_LANGUAGE`);
+      assert.equal(voiceAction?.language, c.expected);
+    }
+
+    // Negation & translation safety
+    for (const safePrompt of [
+      "Don't change language to English",
+      'மொழியை மாற்ற வேண்டாம்',
+      'भाषा मत बदलो',
+      'Translate hello to Tamil',
+      'Explain gravity in English',
+    ]) {
+      const cue = detectConversationalLanguageCue(safePrompt);
+      assert.equal(cue.isHardLanguageSwitch, false, `"${safePrompt}" must NOT trigger hard UI language switch`);
+      assert.equal(detectAppActionInMessage(safePrompt, 'tutor', []), null, `"${safePrompt}" must NOT hijack tutor chat`);
+    }
+  });
+
+  await test('Live API: GET /api/health returns healthy zero-key status & Docker/submission files pass static validation', async () => {
+    const healthRes = await fetch(`${BASE_URL}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(health.ok, true);
+    assert.equal(health.authRequired, true);
+    assert.equal(health.demoModeSupported, true);
+    assert.equal(typeof health.configured, 'boolean');
+
+    const rootDir = path.resolve(process.cwd());
+    const dockerfile = fs.readFileSync(path.join(rootDir, 'Dockerfile'), 'utf8');
+    assert.equal(dockerfile.includes('FROM node:22-alpine'), true, 'Dockerfile must use Node 22');
+    assert.equal(dockerfile.includes('USER node'), true, 'Dockerfile must run as non-root user');
+    assert.equal(dockerfile.includes('EXPOSE 3000'), true, 'Dockerfile must expose port 3000');
+    assert.equal(dockerfile.includes('HEALTHCHECK'), true, 'Dockerfile must define a HEALTHCHECK');
+
+    const compose = fs.readFileSync(path.join(rootDir, 'docker-compose.yml'), 'utf8');
+    assert.equal(compose.includes(':3000'), true, 'docker-compose.yml must expose port 3000');
+    assert.equal(/^\s*env_file:/m.test(compose), false, 'docker-compose.yml must NOT require a .env file');
+    assert.equal(compose.includes('GEMINI_API_KEY'), true);
+
+    const envExample = fs.readFileSync(path.join(rootDir, '.env.example'), 'utf8');
+    assert.equal(envExample.includes('GEMINI_API_KEY'), true);
+    assert.equal(/AIza[0-9A-Za-z_-]{20,}/.test(envExample), false, '.env.example must not contain real API keys');
+
+    const readme = fs.readFileSync(path.join(rootDir, 'README.md'), 'utf8');
+    assert.equal(readme.includes('docker compose up'), true, 'README must document docker compose up');
+    assert.equal(readme.includes('Demo Mode'), true, 'README must document Demo Mode');
   });
 
   const failed = results.filter((r) => !r.passed);

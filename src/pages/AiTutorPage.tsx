@@ -50,11 +50,13 @@ export const AiTutorPage: React.FC = () => {
     updateTutorMessage,
     clearTutorConversation,
     voiceState,
+    voiceErrorMessage,
     interimTranscript,
     isSpeechPlaying,
     isSpeechPaused,
     startVoiceListening,
     stopVoiceListening,
+    cancelVoiceInteraction,
     executeAppCommand,
     speakText,
     stopSpeaking,
@@ -113,12 +115,19 @@ export const AiTutorPage: React.FC = () => {
     }
   }, [isSpeechPlaying, responseStage]);
 
+  const stopSpeakingRef = useRef(stopSpeaking);
+  const cancelVoiceRef = useRef(cancelVoiceInteraction);
+  stopSpeakingRef.current = stopSpeaking;
+  cancelVoiceRef.current = cancelVoiceInteraction;
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       activeTurnIdRef.current = null;
       abortRef.current?.abort();
+      stopSpeakingRef.current();
+      cancelVoiceRef.current();
     };
   }, []);
 
@@ -437,7 +446,7 @@ export const AiTutorPage: React.FC = () => {
     }
   };
 
-  const handleReadMessage = (msg: TutorMessage) => {
+  const handleReadMessage = (msg: TutorMessage, bypassQuotaCooldown = false) => {
     speechSynthesisService.primeAudioPlayback();
     const requestId = `read-${Date.now()}-${++turnSeqRef.current}`;
     activeTurnIdRef.current = requestId;
@@ -458,6 +467,7 @@ export const AiTutorPage: React.FC = () => {
     void speakText(msg.text, msg.language, {
       isThanglish: isThanglishMsg,
       requestId,
+      bypassQuotaCooldown,
       onStarted: () => {
         if (!isMountedRef.current || activeTurnIdRef.current !== requestId) return;
         setResponseStage('idle');
@@ -477,6 +487,18 @@ export const AiTutorPage: React.FC = () => {
         setResponseStage((prev) => (prev === 'preparing-audio' ? 'idle' : prev));
       }
     });
+  };
+
+  const handleRetryLastVoice = () => {
+    speechSynthesisService.primeAudioPlayback();
+    const latestAssistantMsg = [...tutorMessages]
+      .reverse()
+      .find((m) => m.role === 'assistant' && !m.error && m.text.trim().length > 0);
+    if (latestAssistantMsg) {
+      handleReadMessage(latestAssistantMsg, true);
+    } else {
+      void repeatLastSpeech();
+    }
   };
 
   const handleStopRequest = () => {
@@ -622,9 +644,13 @@ export const AiTutorPage: React.FC = () => {
               <button
                 type="button"
                 aria-pressed={settings.autoListenEnabled}
-                onClick={() =>
-                  updateSettings({ autoListenEnabled: !settings.autoListenEnabled })
-                }
+                onClick={() => {
+                  const nextEnabled = !settings.autoListenEnabled;
+                  updateSettings({ autoListenEnabled: nextEnabled });
+                  if (!nextEnabled) {
+                    cancelVoiceInteraction();
+                  }
+                }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   settings.autoListenEnabled
                     ? 'bg-indigo-600 border-indigo-600 text-white'
@@ -678,6 +704,27 @@ export const AiTutorPage: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Accessible inline voice error banner with explicit Retry Voice action */}
+        {voiceState === 'error' && voiceErrorMessage && !isSpeechPlaying && (
+          <div
+            role="alert"
+            className="px-5 py-3 border-b border-amber-200 dark:border-amber-800/80 bg-amber-50/90 dark:bg-amber-950/30 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200"
+          >
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span>{voiceErrorMessage}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleRetryLastVoice}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry voice
+            </button>
+          </div>
+        )}
 
         {/* Messages Feed */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5" aria-live="polite">

@@ -12,14 +12,25 @@ import { getMultilingualVoiceProfile } from '../shared/voiceConfig.ts';
 
 export type ServerLanguageCode = LanguageCode;
 
+export type QuotaScope = 'daily-free-tier' | 'billing-required' | 'rate-limit';
+
 export class AiServiceError extends Error {
   status: number;
   code: string;
+  retryAfterSeconds?: number;
+  quotaScope?: QuotaScope;
 
-  constructor(message: string, status = 500, code = 'UPSTREAM_ERROR') {
+  constructor(
+    message: string,
+    status = 500,
+    code = 'UPSTREAM_ERROR',
+    options?: { retryAfterSeconds?: number; quotaScope?: QuotaScope }
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = options?.retryAfterSeconds;
+    this.quotaScope = options?.quotaScope;
   }
 }
 
@@ -103,7 +114,7 @@ function languageInstruction(
 
   if (style === 'thanglish') {
     baseRule = [
-      'LANGUAGE STYLE: Respond in natural, warm, conversational Thanglish (Tamil written naturally using English letters, blended with clear English words where natural, e.g., "Python romba easy-aana language! Variables-na data store panna use pandra box maari.").',
+      'LANGUAGE STYLE: Respond in natural, warm, conversational Thanglish (Tamil written naturally using English letters, blended with clear English words where natural, e.g., "Naan nalla irukken! Neenga eppadi irukeenga?").',
       'Do NOT reject Thanglish as invalid English and do NOT force Tamil Unicode script unless the user explicitly asks for Tamil script.',
     ].join(' ');
   } else if (lang === 'en') {
@@ -116,7 +127,7 @@ function languageInstruction(
       `STRICT LANGUAGE RULE: Respond STRICTLY in natural, grammatically accurate ${info.name} (${info.nativeLabel}) using proper ${info.scriptName} script.`,
       `Do NOT mix in Tamil, Telugu, Hindi, or any other unrequested language into your ${info.name} response — even if earlier messages in the conversation history used a different language.`,
       'Use clear, everyday conversational phrasing (not stiff or archaic textbook wording).',
-      `Only standard technical terms, code identifiers, or scientific symbols (e.g., Python, variable, F = m × a, CO₂) may appear in Latin script when helpful, and always explain them in ${info.name}.`,
+      `Only standard technical terms, code identifiers, or scientific symbols (such as variable names, formulas like F = m × a, or CO₂) may appear in Latin script when relevant, and always explain them in ${info.name}.`,
     ].join(' ');
   }
 
@@ -133,10 +144,113 @@ function languageInstruction(
   return baseRule;
 }
 
-function classifyError(err: unknown): AiServiceError {
+export interface ParsedQuotaInfo {
+  isQuotaOrRateLimit: boolean;
+  isHardQuotaExhausted: boolean;
+  quotaScope: QuotaScope;
+  retryAfterSeconds?: number;
+  quotaId?: string;
+  quotaMetric?: string;
+}
+
+/**
+ * Inspects a raw Gemini SDK/REST error message (and optional HTTP status) to
+ * accurately separate per-model daily Free Tier / billing quota exhaustion
+ * (`QUOTA_EXHAUSTED`) from short-term per-minute rate limits (`RATE_LIMIT`),
+ * and extracts the upstream retry delay when present.
+ */
+export function parseGeminiQuotaError(
+  rawMessage: string,
+  statusCode?: number
+): ParsedQuotaInfo {
+  const lower = rawMessage.toLowerCase();
+  const has429Signal =
+    statusCode === 429 ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('"code":429') ||
+    lower.includes('"code": 429') ||
+    lower.includes('http 429') ||
+    lower.includes('status 429') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests');
+
+  if (!has429Signal) {
+    return {
+      isQuotaOrRateLimit: false,
+      isHardQuotaExhausted: false,
+      quotaScope: 'rate-limit',
+    };
+  }
+
+  let retryAfterSeconds: number | undefined;
+  const hmsMatch = rawMessage.match(
+    /please retry in\s+(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i
+  );
+  if (hmsMatch) {
+    const hours = hmsMatch[1] ? Number(hmsMatch[1]) : 0;
+    const mins = hmsMatch[2] ? Number(hmsMatch[2]) : 0;
+    const secs = hmsMatch[3] ? Number(hmsMatch[3]) : 0;
+    const total = Math.ceil(hours * 3600 + mins * 60 + secs);
+    if (Number.isFinite(total) && total > 0) {
+      retryAfterSeconds = total;
+    }
+  } else {
+    const delayMatch = rawMessage.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+    if (delayMatch) {
+      const secs = Math.ceil(Number(delayMatch[1]));
+      if (Number.isFinite(secs) && secs > 0) {
+        retryAfterSeconds = secs;
+      }
+    }
+  }
+
+  const quotaIdMatch = rawMessage.match(/"quotaId"\s*:\s*"([^"]+)"/i);
+  const quotaMetricMatch = rawMessage.match(/"quotaMetric"\s*:\s*"([^"]+)"/i);
+  const quotaId = quotaIdMatch?.[1];
+  const quotaMetric = quotaMetricMatch?.[1];
+
+  const isBillingBlocked =
+    /\blimit:\s*0\b/i.test(rawMessage) ||
+    lower.includes('billing') ||
+    lower.includes('free_tier_requests, limit: 0');
+
+  const isDailyFreeTier =
+    lower.includes('per day') ||
+    lower.includes('perday') ||
+    lower.includes('free_tier') ||
+    lower.includes('freetier') ||
+    (retryAfterSeconds !== undefined && retryAfterSeconds >= 300);
+
+  const quotaScope: QuotaScope = isBillingBlocked
+    ? 'billing-required'
+    : isDailyFreeTier
+    ? 'daily-free-tier'
+    : 'rate-limit';
+
+  return {
+    isQuotaOrRateLimit: true,
+    isHardQuotaExhausted: isBillingBlocked || isDailyFreeTier,
+    quotaScope,
+    retryAfterSeconds,
+    quotaId,
+    quotaMetric,
+  };
+}
+
+function extractHttpStatus(err: unknown): number | undefined {
+  if (typeof err !== 'object' || err === null) return undefined;
+  const obj = err as { status?: unknown; statusCode?: unknown };
+  if (typeof obj.status === 'number') return obj.status;
+  if (typeof obj.statusCode === 'number') return obj.statusCode;
+  return undefined;
+}
+
+export function classifyError(err: unknown): AiServiceError {
   if (err instanceof AiServiceError) return err;
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
+  const statusCode = extractHttpStatus(err);
 
   if (lower.includes('timeout') || lower.includes('aborted')) {
     return new AiServiceError(
@@ -146,11 +260,15 @@ function classifyError(err: unknown): AiServiceError {
     );
   }
   if (
+    statusCode === 401 ||
+    statusCode === 403 ||
     lower.includes('api_key_invalid') ||
     lower.includes('permission_denied') ||
     lower.includes('unauthenticated') ||
-    lower.includes('403') ||
-    lower.includes('"code":401')
+    lower.includes('"code":403') ||
+    lower.includes('"code": 403') ||
+    lower.includes('"code":401') ||
+    lower.includes('"code": 401')
   ) {
     return new AiServiceError(
       'Gemini API access was denied. Please verify GEMINI_API_KEY in Settings > Secrets.',
@@ -158,16 +276,38 @@ function classifyError(err: unknown): AiServiceError {
       'AUTH_ERROR'
     );
   }
-  if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
+
+  const quotaInfo = parseGeminiQuotaError(msg, statusCode);
+  if (quotaInfo.isQuotaOrRateLimit) {
+    if (quotaInfo.isHardQuotaExhausted) {
+      return new AiServiceError(
+        quotaInfo.quotaScope === 'billing-required'
+          ? 'The configured Gemini API key does not have quota for this AI voice model. Please check Gemini API billing/quota in Settings > Secrets.'
+          : 'The Gemini API daily Free Tier quota for this voice model has been reached. Please try again later or upgrade the Gemini API key.',
+        429,
+        'QUOTA_EXHAUSTED',
+        {
+          retryAfterSeconds: quotaInfo.retryAfterSeconds,
+          quotaScope: quotaInfo.quotaScope,
+        }
+      );
+    }
     return new AiServiceError(
       'The AI service is temporarily rate-limited. Please wait a moment and try again.',
       429,
-      'RATE_LIMIT'
+      'RATE_LIMIT',
+      {
+        retryAfterSeconds: quotaInfo.retryAfterSeconds,
+        quotaScope: 'rate-limit',
+      }
     );
   }
+
   if (
+    statusCode === 404 ||
     lower.includes('not_found') ||
     lower.includes('"code":404') ||
+    lower.includes('"code": 404') ||
     lower.includes('not supported for generatecontent')
   ) {
     return new AiServiceError(
@@ -177,10 +317,12 @@ function classifyError(err: unknown): AiServiceError {
     );
   }
   if (
+    statusCode === 400 ||
     lower.includes('invalid_argument') ||
     lower.includes('invalid json payload') ||
     lower.includes('unknown name') ||
-    lower.includes('"code":400')
+    lower.includes('"code":400') ||
+    lower.includes('"code": 400')
   ) {
     console.error('[Speak2Learn AI Error 400]', msg.slice(0, 400));
     return new AiServiceError(
@@ -246,8 +388,13 @@ async function withTimeoutAndRetry<T>(
     } catch (err) {
       lastError = err;
       const classified = classifyError(err);
-      // Do not retry auth, missing key, or bad request errors
-      if (classified.status === 400 || classified.status === 403 || classified.status === 503) {
+      // Do not retry auth, missing key, bad request, or exhausted daily quota errors
+      if (
+        classified.status === 400 ||
+        classified.status === 403 ||
+        classified.status === 503 ||
+        classified.code === 'QUOTA_EXHAUSTED'
+      ) {
         throw classified;
       }
       if (attempt < retries) {
@@ -295,10 +442,101 @@ export interface PreparedTutorRequest {
 }
 
 /**
+ * Detects casual refusal or disinterest around studying/lessons (e.g.
+ * "I don't want to complete 12 lessons", "I won't complete one lesson",
+ * "I don't want to study today", "I'm bored", "Can we just talk?") so
+ * active-lesson or syllabus context is NEVER forced into casual chat.
+ */
+export function isNegatedOrRefusalPrompt(prompt: string): boolean {
+  return /\b(don'?t\s+want|do\s+not\s+want|won'?t|will\s+not|not\s+going\s+to|don'?t\s+feel\s+like|not\s+in\s+the\s+mood|no\s+lessons?|not\s+studying|skip\s+(?:the\s+)?lessons?|stop\s+forcing|don'?t\s+make\s+me|hate\s+studying|tired\s+of\s+(?:studying|lessons?)|bored|just\s+(?:talk|chat)|refuse)\b|(படிக்க\s*வேண்டாம்|பாடம்\s*வேண்டாம்|போர்\s*அடிக்குது|नहीं\s*पढ़ना|చదవాలని\s*లేదు)/i.test(
+    prompt
+  );
+}
+
+/**
+ * Returns true ONLY when the user explicitly refers to the currently active
+ * lesson/chapter (or asks a short deictic follow-up right after an active-lesson
+ * exchange). Never triggers on general casual chat, refusal statements, or
+ * standalone subject questions like "What is Physics?".
+ */
+export function shouldInjectLessonContext(
+  prompt: string,
+  lessonContext?: string,
+  history: TutorTurn[] = []
+): boolean {
+  const ctx = lessonContext?.trim();
+  if (!ctx) return false;
+  if (isNegatedOrRefusalPrompt(prompt)) return false;
+
+  const explicitActiveLessonRef =
+    /\b(this\s+lesson|current\s+lesson|active\s+lesson|my\s+current\s+lesson|the\s+lesson\s+(?:i\s+)?(?:opened|am\s+on|we\s+are\s+on)|from\s+(?:this|the\s+current)\s+lesson|in\s+(?:this|the\s+current)\s+lesson|about\s+this\s+lesson|summarize\s+(?:this|the)\s+(?:lesson|chapter)|explain\s+(?:this|the)\s+(?:lesson|chapter)|this\s+chapter|current\s+chapter|quiz\s+(?:me\s+)?on\s+this\s+lesson)\b|(இந்த\s+பாடம்|इस\s+पाठ|ఈ\s+పాఠం)/i;
+
+  if (explicitActiveLessonRef.test(prompt)) {
+    return true;
+  }
+
+  // Short deictic follow-up immediately after an active-lesson discussion
+  const isShortDeicticFollowUp =
+    prompt.trim().length <= 48 &&
+    /^(?:give\s+me\s+)?(?:another\s+example|more\s+examples?|explain\s+(?:it|that)\s+(?:more\s+)?simply|simplify\s+(?:it|that)|summarize\s+(?:it|that)|continue|go\s+on|tell\s+me\s+more)\b/i.test(
+      prompt.trim()
+    );
+
+  if (isShortDeicticFollowUp && history.length > 0) {
+    const lessonTitle = ctx.split('(')[0]?.trim().toLowerCase() ?? '';
+    const lastTwoText = history
+      .slice(-2)
+      .map((t) => t.text.toLowerCase())
+      .join(' ');
+    if (
+      (lessonTitle.length >= 4 && lastTwoText.includes(lessonTitle)) ||
+      explicitActiveLessonRef.test(lastTwoText)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Returns true ONLY when the user explicitly asks for personalized study
+ * recommendations or mentions their saved learning goals / interests.
+ */
+export function shouldInjectProfileRecommendations(prompt: string): boolean {
+  return /\b(what\s+should\s+i\s+(?:learn|study)|recommend\s+(?:a\s+)?(?:topic|lesson|subject|something)|suggest\s+(?:a\s+)?(?:topic|lesson|subject|something\s+to\s+(?:learn|study))|my\s+(?:learning\s+)?goals?|my\s+interests?|my\s+study\s+plan|based\s+on\s+my\s+(?:profile|interests|goals)|what\s+are\s+my\s+(?:goals|interests)|personalized\s+(?:plan|recommendation))\b/i.test(
+    prompt
+  );
+}
+
+/**
+ * Returns true ONLY when the user explicitly asks who they are / what their
+ * name is, so the assistant does NOT robotically repeat the profile name in
+ * ordinary replies.
+ */
+export function shouldInjectProfileName(prompt: string): boolean {
+  return /\b(what(?:'s|\s+is)\s+my\s+name|do\s+you\s+know\s+my\s+name|remember\s+my\s+name|who\s+am\s+i)\b|(என்\s+பெயர்\s+என்ன|मेरा\s+नाम\s+क्या|నా\s+పేరు\s+ఏమిటి)/i.test(
+    prompt
+  );
+}
+
+/**
+ * Heuristic for whether the user is asking an educational / explanatory
+ * question where silent grade-level depth calibration is helpful.
+ */
+export function looksEducationalPrompt(prompt: string): boolean {
+  if (isNegatedOrRefusalPrompt(prompt)) return false;
+  return /\b(what\s+is|what\s+are|explain|teach|how\s+does|how\s+do|why\s+does|why\s+do|define|tell\s+me\s+about|help\s+me\s+(?:learn|understand|solve)|example\s+of|difference\s+between|formula|law\s+of|newton|physics|chemistry|biology|math|mathematics|algebra|geometry|calculus|history|geography|grammar|python|java|javascript|coding|programming|algorithm|photosynthesis|gravity|electricity|atom|cell|fraction|equation|summarize|simplify|kathukudu)\b|(புரிய|விளக்கு|समझाओ|विवरण|వివరించు)/i.test(
+    prompt
+  );
+}
+
+/**
  * Pure request builder shared by both unary (`generateTutorReply`) and streaming
  * (`streamTutorReply`) endpoints. Enforces strict language consistency (preventing
- * Telugu/Tamil/Hindi cross-bleed), preserves conversation memory, and keeps
- * explanation language separate from target learning language.
+ * Telugu/Tamil/Hindi cross-bleed), preserves conversation memory, gates lesson
+ * and profile metadata strictly by relevance so casual chat stays natural, and
+ * keeps explanation language separate from target learning language.
  */
 export function prepareTutorRequest(params: TutorRequestParams): PreparedTutorRequest {
   const cue = detectConversationalLanguageCue(params.prompt);
@@ -324,13 +562,29 @@ export function prepareTutorRequest(params: TutorRequestParams): PreparedTutorRe
 
   const effectiveLangInfo = getLanguageOption(effectiveLanguage);
 
+  // Strictly gate optional profile and active-lesson metadata so unrelated
+  // subjects, lessons, saved interests, or the user's name NEVER leak into
+  // casual conversation or unrelated turns.
+  const includeName = shouldInjectProfileName(params.prompt);
+  const includeRecommendations = shouldInjectProfileRecommendations(params.prompt);
+  const includeSilentLevel =
+    Boolean(params.gradeLevel) &&
+    (looksEducationalPrompt(params.prompt) || includeRecommendations);
+  const includeLessonContext = shouldInjectLessonContext(
+    params.prompt,
+    params.lessonContext,
+    params.history
+  );
+
   const learnerProfileHints = [
-    params.learnerName ? `Profile name: ${params.learnerName}` : '',
-    params.gradeLevel ? `Level: ${params.gradeLevel}` : '',
-    params.learningGoals && params.learningGoals.length > 0
+    includeName && params.learnerName ? `Profile name: ${params.learnerName}` : '',
+    includeSilentLevel && params.gradeLevel
+      ? `Silent difficulty calibration: match depth for ${params.gradeLevel} (NEVER mention their grade, class, or level unless asked)`
+      : '',
+    includeRecommendations && params.learningGoals && params.learningGoals.length > 0
       ? `Goals: ${params.learningGoals.join(', ')}`
       : '',
-    params.interests && params.interests.length > 0
+    includeRecommendations && params.interests && params.interests.length > 0
       ? `Interests: ${params.interests.join(', ')}`
       : '',
   ]
@@ -343,22 +597,26 @@ export function prepareTutorRequest(params: TutorRequestParams): PreparedTutorRe
       : `- Understand mixed-language user input naturally, while ALWAYS writing your reply strictly in ${effectiveLangInfo.name} (${effectiveLangInfo.nativeLabel}) unless the user explicitly asks to switch or translate.`;
 
   const systemInstruction = [
-    'You are Speak2Learn, a warm, intelligent, natural multilingual voice-first AI assistant and learning companion (comparable in natural intelligence and helpfulness to Gemini or ChatGPT).',
+    'You are Speak2Learn, a warm, intelligent, natural multilingual voice-first AI companion and tutor.',
     languageInstruction(effectiveLanguage, effectiveTargetLanguage, effectiveStyle),
     'Core conversational behavior:',
-    '- Engage naturally on ANY reasonable topic: casual greetings ("Hi", "Hello", "How are you?", "எப்படி இருக்க?", "ఎలా ఉన్నావు?"), personal chat, names/nicknames, boredom, stories, jokes, fun facts, riddles, everyday questions, coding & programming (Python, Java, web dev, etc.), science, math, history, general knowledge, language learning, motivation, or study help.',
-    '- NEVER refuse or deflect a casual, personal, creative, or general-knowledge question just because it is not a school textbook topic.',
+    '- Natural casual conversation: When the user greets you, chats casually, shares feelings or boredom, asks for a joke, asks your opinion on everyday topics, or says they do not want to study or complete lessons, reply naturally, warmly, and concisely like a friendly human companion.',
+    '- Respect user preferences without pressure: If the user says they do not want to study or do lessons, accept it cheerfully and follow their lead. NEVER argue, pressure them to complete lessons, pitch study plans, or sneak in unrelated subjects, coding topics, or syllabus goals.',
+    '- Strict context relevance: Respond directly to what the user actually said in THIS message. Use earlier turns in conversation history ONLY when directly relevant to the current turn (such as explicit follow-ups or recalling a detail they asked about). When the user starts casual chat, changes topics, or expresses disinterest in studying, NEVER bring back earlier lessons, subjects, coding languages, or unrelated suggestions.',
+    '- Clarify instead of guessing: If a follow-up or remark is genuinely ambiguous, respond naturally and ask one short, friendly clarifying question instead of assuming hidden intent or introducing unrelated topics.',
+    '- No artificial personalization: Do NOT repeatedly address the user by name. Do NOT mention their class, grade level, learning goals, saved interests, or active lesson unless they explicitly ask about them. Never assume personal preferences the user did not state.',
+    '- NEVER refuse or deflect a casual, personal, creative, or general-knowledge question just because it is not a school topic.',
     codeSwitchHint,
-    '- Conversation memory: Remember details, preferences, names, and nicknames shared in earlier turns (for example, if the user says "My name is Speaker. Call me Speak." and later asks "What is my name?", answer warmly using that exact information). Never claim to know personal information that was not shared.',
-    '- Follow-up awareness: For follow-ups ("Give me another example", "Explain it more simply", "Continue", "Explain that in Tamil", "తెలుగులో వివరించు", "What does this word mean?"), directly continue from the previous turns without asking the user to repeat the topic.',
-    `- Language boundary across history: If earlier turns in the conversation history were in a different language, still remember their facts/topic, but write THIS entire reply strictly in ${effectiveStyle === 'thanglish' ? 'Thanglish' : `${effectiveLangInfo.name} (${effectiveLangInfo.nativeLabel})`}.`,
-    '- For teaching and coding requests ("Teach me Python", "Teach me step by step"), start interactively with a clear, friendly step and simple example.',
-    '- Adapt tone and length naturally: short & warm for greetings/jokes, clear & structured for explanations/coding. Begin with a clear, natural opening sentence so voice playback starts smoothly and quickly. Avoid raw markdown clutter (no excessive asterisks, tables, or decorative symbols) so responses sound smooth when read aloud via voice.',
+    '- Conversation memory: Remember details, preferences, names, and nicknames shared in earlier turns (prioritizing chat-shared names over profile names if the user asks). Never claim to know personal information that was not shared.',
+    '- Follow-up awareness: For explicit follow-ups ("Give me another example", "Explain it more simply", "Continue", or translating the previous explanation), directly continue from the immediately relevant previous turns without asking the user to repeat the topic.',
+    `- Language boundary across history: If earlier turns in the conversation history were in a different language, still remember their facts/topic when relevant, but write THIS entire reply strictly in ${effectiveStyle === 'thanglish' ? 'Thanglish' : `${effectiveLangInfo.name} (${effectiveLangInfo.nativeLabel})`}. Do not repeat language-switch confirmations once the language is already active.`,
+    '- Educational excellence: When the user asks an educational, science, math, coding, or language question, give a clear, accurate, engaging explanation with simple real-world examples—without forcing lesson tracking or bringing up unrelated topics.',
+    '- Adapt tone and length naturally: 1–2 short, warm sentences for greetings, casual replies, and jokes; clear, well-paced explanations for educational or coding questions. Begin with a clear, natural opening sentence so voice playback starts smoothly and quickly. Avoid raw markdown clutter (no excessive asterisks, tables, or decorative symbols) so responses sound smooth when read aloud via voice.',
     learnerProfileHints
-      ? `Learner profile context (use subtly when relevant; if the user specifies a preferred name in chat, prioritize what they said in chat): ${learnerProfileHints}.`
+      ? `Relevant learner context (use ONLY as instructed above; never force unrequested personalization): ${learnerProfileHints}.`
       : '',
-    params.lessonContext
-      ? `Optional background context (use ONLY if relevant to what the user asks; ignore for unrelated chat): Active lesson is ${params.lessonContext}.`
+    includeLessonContext && params.lessonContext
+      ? `Active lesson referenced by user: ${params.lessonContext}.`
       : '',
   ]
     .filter(Boolean)
@@ -1569,16 +1827,65 @@ function runWithTimeout<T>(
 
 /**
  * Determines whether a styled-tier failure is independent of `speechMetadata`
- * (e.g. 404 model unavailable, timeout, or transient network failure), allowing
- * the fallback loop to jump immediately to the next model without wasting a
- * redundant round-trip on the same model's plain tier.
+ * (e.g. 404 model unavailable, per-model quota/rate-limit, timeout, or transient network failure),
+ * allowing the fallback loop to jump immediately to the next independent-quota model
+ * without wasting a redundant round-trip on the same model's plain tier.
  */
 export function shouldSkipSameModelPlainTier(errorCode: string): boolean {
   return (
     errorCode === 'MODEL_NOT_FOUND' ||
     errorCode === 'TIMEOUT' ||
-    errorCode === 'NETWORK_ERROR'
+    errorCode === 'NETWORK_ERROR' ||
+    errorCode === 'RATE_LIMIT' ||
+    errorCode === 'QUOTA_EXHAUSTED'
   );
+}
+
+interface TtsModelCooldownEntry {
+  untilMs: number;
+  code: 'RATE_LIMIT' | 'QUOTA_EXHAUSTED';
+  quotaScope: QuotaScope;
+  retryAfterSeconds?: number;
+}
+
+const MAX_DAILY_QUOTA_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour cap so key/quota updates recover automatically
+const MAX_RATE_LIMIT_COOLDOWN_MS = 120 * 1000;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 45 * 1000;
+
+const ttsModelCooldowns = new Map<string, TtsModelCooldownEntry>();
+
+export function clearTtsModelCooldownsForTest(): void {
+  ttsModelCooldowns.clear();
+}
+
+export function getTtsModelCooldownState(model: string): TtsModelCooldownEntry | null {
+  const entry = ttsModelCooldowns.get(model);
+  if (!entry) return null;
+  if (Date.now() >= entry.untilMs) {
+    ttsModelCooldowns.delete(model);
+    return null;
+  }
+  return { ...entry };
+}
+
+function recordTtsModelCooldown(model: string, err: AiServiceError): void {
+  const isHard = err.code === 'QUOTA_EXHAUSTED';
+  const durationMs = isHard
+    ? Math.min(
+        Math.max(60_000, (err.retryAfterSeconds ?? 3600) * 1000),
+        MAX_DAILY_QUOTA_COOLDOWN_MS
+      )
+    : Math.min(
+        Math.max(10_000, (err.retryAfterSeconds ?? 45) * 1000),
+        MAX_RATE_LIMIT_COOLDOWN_MS
+      ) || DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+
+  ttsModelCooldowns.set(model, {
+    untilMs: Date.now() + durationMs,
+    code: isHard ? 'QUOTA_EXHAUSTED' : 'RATE_LIMIT',
+    quotaScope: err.quotaScope ?? (isHard ? 'daily-free-tier' : 'rate-limit'),
+    retryAfterSeconds: err.retryAfterSeconds ?? Math.ceil(durationMs / 1000),
+  });
 }
 
 export async function synthesizeSpeechAudio(params: {
@@ -1586,6 +1893,7 @@ export async function synthesizeSpeechAudio(params: {
   language: ServerLanguageCode;
   requestId?: string;
   signal?: AbortSignal;
+  ttsClientOverride?: Pick<GoogleGenAI, 'models'>;
 }): Promise<{
   base64Wav: string;
   mimeType: string;
@@ -1600,7 +1908,7 @@ export async function synthesizeSpeechAudio(params: {
   wavWrapMs: number;
 }> {
   const startedAt = performance.now();
-  const ai = getTtsClient();
+  const ai = params.ttsClientOverride ?? getTtsClient();
   const cfg = buildGeminiTtsRequest(params.text, params.language);
   const requestId = params.requestId || 'tts-adhoc';
 
@@ -1645,7 +1953,7 @@ export async function synthesizeSpeechAudio(params: {
     );
 
   // Ordered verified `v1beta` TTS fallback tiers (zero delay between tiers;
-  // fallback tiers execute ONLY when the preceding tier fails):
+  // each model has its own independent per-model quota bucket):
   // 1) Primary fast model (`gemini-3.8-flash-lite-tts`) with native pronunciation style
   // 2) Primary fast model (`gemini-3.8-flash-lite-tts`) plain text (without speechMetadata)
   // 3) Flagship audio model (`gemini-3.8-flash-tts`) with native pronunciation style
@@ -1660,12 +1968,32 @@ export async function synthesizeSpeechAudio(params: {
   let lastErr: unknown = null;
   let tiersAttempted = 0;
   const skippedModels = new Set<string>();
+  let cooldownSkippedErr: AiServiceError | null = null;
 
   for (const tier of tiers) {
     if (params.signal?.aborted) {
       throw new AiServiceError('Speech synthesis was cancelled.', 499, 'CANCELLED');
     }
     if (!tier.includeStyle && skippedModels.has(tier.model)) {
+      continue;
+    }
+
+    // Skip models currently known to have an active quota/rate-limit cooldown in 0ms
+    const activeCooldown = getTtsModelCooldownState(tier.model);
+    if (activeCooldown) {
+      skippedModels.add(tier.model);
+      const remainingSec = Math.max(1, Math.ceil((activeCooldown.untilMs - Date.now()) / 1000));
+      cooldownSkippedErr = new AiServiceError(
+        activeCooldown.code === 'QUOTA_EXHAUSTED'
+          ? 'The Gemini API daily Free Tier quota for all configured voice models has been reached.'
+          : 'The AI voice service is temporarily rate-limited. Please wait a moment and try again.',
+        429,
+        activeCooldown.code,
+        {
+          retryAfterSeconds: activeCooldown.retryAfterSeconds ?? remainingSec,
+          quotaScope: activeCooldown.quotaScope,
+        }
+      );
       continue;
     }
 
@@ -1720,18 +2048,19 @@ export async function synthesizeSpeechAudio(params: {
         wavWrapMs,
       };
     } catch (err) {
-      lastErr = err;
       const classified = classifyError(err);
+      lastErr = classified;
       const rawReason = err instanceof Error ? err.message.slice(0, 260) : String(err).slice(0, 260);
       console.warn(
         `[Speak2Learn TTS] [${requestId}] Tier ${tier.label} (${tier.model}, ${cfg.apiVersion}, ${cfg.resolvedLanguage}) failed in ${Math.round(performance.now() - tierStart)}ms [${classified.code}/${classified.status}]: ${rawReason}`
       );
-      // Short-circuit immediately on cancellation, API key, permission, or quota errors
+      // Short-circuit immediately ONLY on cancellation, invalid API key, or missing key.
+      // Do NOT short-circuit on per-model RATE_LIMIT / QUOTA_EXHAUSTED because
+      // `gemini-3.8-flash-lite-tts` and `gemini-3.8-flash-tts` have independent per-model quotas!
       if (
         classified.code === 'CANCELLED' ||
         classified.code === 'AUTH_ERROR' ||
-        classified.code === 'MISSING_API_KEY' ||
-        classified.code === 'RATE_LIMIT'
+        classified.code === 'MISSING_API_KEY'
       ) {
         console.warn('[Speak2Learn TTS Error]', {
           requestId,
@@ -1743,6 +2072,13 @@ export async function synthesizeSpeechAudio(params: {
         });
         throw classified;
       }
+
+      if (classified.code === 'RATE_LIMIT' || classified.code === 'QUOTA_EXHAUSTED') {
+        recordTtsModelCooldown(tier.model, classified);
+        skippedModels.add(tier.model);
+        continue;
+      }
+
       // If a styled tier failed due to model-unavailable, timeout, or network error,
       // skip the same model's plain tier and jump straight to the next model immediately.
       if (tier.includeStyle && shouldSkipSameModelPlainTier(classified.code)) {
@@ -1751,13 +2087,23 @@ export async function synthesizeSpeechAudio(params: {
     }
   }
 
-  const finalErr = classifyError(lastErr);
+  const finalErr = lastErr
+    ? classifyError(lastErr)
+    : cooldownSkippedErr ??
+      new AiServiceError(
+        'Speech synthesis is temporarily unavailable across all configured AI voice models.',
+        503,
+        'UPSTREAM_ERROR'
+      );
+
   console.warn('[Speak2Learn TTS Error]', {
     requestId,
     language: cfg.resolvedLanguage,
     tiersAttempted,
     code: finalErr.code,
     status: finalErr.status,
+    quotaScope: finalErr.quotaScope ?? null,
+    retryAfterSeconds: finalErr.retryAfterSeconds ?? null,
     durationMs: Math.round(performance.now() - startedAt),
   });
   throw finalErr;

@@ -34,6 +34,7 @@ export function classifySpeechErrorKind(err: unknown): SpeechErrorKind {
       return 'api-auth-error';
     }
     if (err.status === 404 || err.code === 'MODEL_NOT_FOUND') return 'model-unavailable';
+    if (err.code === 'QUOTA_EXHAUSTED') return 'quota-exhausted';
     if (err.status === 429 || err.code === 'RATE_LIMIT') return 'rate-limit';
     if (err.status === 400 || err.code === 'REQUEST_REJECTED' || err.code === 'BAD_REQUEST') {
       return 'request-rejected';
@@ -68,6 +69,8 @@ export interface SpeechSpeakOptions {
   isThanglish?: boolean;
   /** Optional single per-turn request ID for end-to-end latency and duplicate-call diagnostics */
   requestId?: string;
+  /** Set true on explicit user "Retry voice" clicks to immediately test TTS recovery */
+  bypassQuotaCooldown?: boolean;
 }
 
 export interface BrowserVoiceLike {
@@ -115,12 +118,21 @@ export interface SpeechPipelineMetrics {
 }
 
 export type AudioTraceLifecycleState =
+  | 'idle'
   | 'preparing'
   | 'playing'
   | 'paused'
   | 'finished'
   | 'error'
   | 'cancelled';
+
+export type PlaybackLifecycleState =
+  | 'idle'
+  | 'preparing'
+  | 'playing'
+  | 'paused'
+  | 'completed'
+  | 'error';
 
 /**
  * Safe end-to-end audio trace snapshot for diagnosing TTS & browser playback.
@@ -224,7 +236,7 @@ export async function resumeAudioContextWithTimeout(
   timeoutMs = AUDIO_CONTEXT_RESUME_TIMEOUT_MS
 ): Promise<boolean> {
   if (ctx.state === 'running') return true;
-  if (ctx.state !== 'suspended') return false;
+  if (ctx.state !== 'suspended' && ctx.state !== 'interrupted') return false;
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -242,6 +254,44 @@ export async function resumeAudioContextWithTimeout(
     }
   }
   return String(ctx.state) === 'running';
+}
+
+/**
+ * Validates that decoded audio bytes represent a genuine playable audio payload
+ * (RIFF/WAVE, MP3/ID3, Ogg, WebM, or MP4/M4A) rather than truncated garbage or HTML.
+ */
+export function isValidAudioPayload(bytes: Uint8Array, mimeType: string): boolean {
+  if (!bytes || bytes.byteLength < 16) return false;
+  const norm = (mimeType || '').toLowerCase();
+
+  // Check RIFF/WAVE magic header
+  const isRiffWave =
+    bytes.byteLength >= 44 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x41 &&
+    bytes[10] === 0x56 &&
+    bytes[11] === 0x45;
+  if (isRiffWave) return true;
+
+  // Reject WAV claims that lack RIFF/WAVE header (e.g. HTML error page or corrupted bytes)
+  if (norm.includes('wav')) return false;
+
+  // Check compressed audio magic headers: MP3 (ID3 or frame sync), OggS, EBML/WebM, ISO MP4 ftyp
+  const isMp3 =
+    (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+    (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0);
+  const isOgg =
+    bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
+  const isWebm =
+    bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+  const isMp4 =
+    bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+
+  return isMp3 || isOgg || isWebm || isMp4;
 }
 
 /**
@@ -419,11 +469,17 @@ class SpeechSynthesisController {
   private lastCacheKey: string | null = null;
   private speaking = false;
   private paused = false;
+  private playbackState: PlaybackLifecycleState = 'idle';
   private activeSessionId = 0;
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private voicesListenerAttached = false;
   private gestureListenersAttached = false;
   private lastMetrics: SpeechPipelineMetrics | null = null;
+
+  // Bounded client-side cooldown when ALL server TTS models report QUOTA_EXHAUSTED
+  // (prevents auto-speak from spamming doomed requests while still allowing cached playback
+  // and explicit user "Retry voice" clicks via bypassQuotaCooldown)
+  private ttsQuotaCooldownUntilMs = 0;
 
   // Per-turn 8-stage timing & 12-point audio playback diagnostics (zero secrets/tokens/text)
   private turnTimings = new Map<string, TurnLatencyReport>();
@@ -473,7 +529,7 @@ class SpeechSynthesisController {
           this.audioContext = new AudioCtx();
           this.audioContextGeneration++;
         }
-        if (this.audioContext.state === 'suspended') {
+        if (this.audioContext.state === 'suspended' || String(this.audioContext.state) === 'interrupted') {
           void this.audioContext.resume().catch(() => {
             // Will retry on next gesture
           });
@@ -595,6 +651,18 @@ class SpeechSynthesisController {
     return this.paused;
   }
 
+  getPlaybackState(): PlaybackLifecycleState {
+    return this.playbackState;
+  }
+
+  getTtsQuotaCooldownRemainingMs(): number {
+    return Math.max(0, this.ttsQuotaCooldownUntilMs - Date.now());
+  }
+
+  clearQuotaCooldown(): void {
+    this.ttsQuotaCooldownUntilMs = 0;
+  }
+
   getLastSpokenText(): string {
     return this.lastSpokenText;
   }
@@ -648,10 +716,18 @@ class SpeechSynthesisController {
       stateHistory: ['preparing'],
     };
     this.lastAudioDiagnostic = snap;
+    this.playbackState = 'preparing';
     return snap;
   }
 
   private recordAudioState(state: AudioTraceLifecycleState): void {
+    if (state === 'preparing') this.playbackState = 'preparing';
+    else if (state === 'playing') this.playbackState = 'playing';
+    else if (state === 'paused') this.playbackState = 'paused';
+    else if (state === 'finished') this.playbackState = 'completed';
+    else if (state === 'error') this.playbackState = 'error';
+    else if (state === 'cancelled' || state === 'idle') this.playbackState = 'idle';
+
     const diag = this.lastAudioDiagnostic;
     if (!diag) return;
     if (diag.stateHistory[diag.stateHistory.length - 1] !== state) {
@@ -1511,7 +1587,8 @@ class SpeechSynthesisController {
       plan.verifiedBrowserVoice as SpeechSynthesisVoice | null,
       plan.allowUnverifiedBrowserFallback,
       startedAt,
-      requestId
+      requestId,
+      Boolean(options?.bypassQuotaCooldown)
     );
   }
 
@@ -2429,7 +2506,16 @@ class SpeechSynthesisController {
           signal: controller.signal,
         });
         const ttsMs = Math.round(performance.now() - ttsStart);
-        const bytes = decodeBase64ToUint8Array(res.base64Wav);
+        const rawB64 = typeof res.base64Wav === 'string' ? res.base64Wav.trim() : '';
+        if (!rawB64) {
+          throw new ClientAiError('Received empty audio data from TTS service.', 'TTS_EMPTY', 502);
+        }
+        let bytes: Uint8Array;
+        try {
+          bytes = decodeBase64ToUint8Array(rawB64);
+        } catch {
+          throw new ClientAiError('Received malformed base64 audio data from TTS service.', 'TTS_INVALID', 502);
+        }
         if (bytes.length < 16) {
           throw new ClientAiError('Received empty audio data from TTS service.', 'TTS_EMPTY', 502);
         }
@@ -2443,6 +2529,17 @@ class SpeechSynthesisController {
         const tierUsed = typeof res.tierUsed === 'string' ? res.tierUsed : null;
         const tiersAttempted = typeof res.tiersAttempted === 'number' ? res.tiersAttempted : null;
         const mimeType = res.mimeType || 'audio/wav';
+
+        if (!isValidAudioPayload(bytes, mimeType)) {
+          throw new ClientAiError(
+            'Received invalid audio format from TTS service.',
+            'TTS_INVALID',
+            502
+          );
+        }
+
+        // Clear any prior quota cooldown on a successful TTS synthesis
+        this.ttsQuotaCooldownUntilMs = 0;
 
         if (this.lastAudioDiagnostic) {
           this.lastAudioDiagnostic.httpStatus = httpStatus;
@@ -2534,10 +2631,33 @@ class SpeechSynthesisController {
     verifiedBrowserVoice: SpeechSynthesisVoice | null,
     allowUnverifiedBrowserFallback: boolean,
     startedAt: number,
-    requestId?: string
+    requestId?: string,
+    bypassQuotaCooldown = false
   ): Promise<void> {
     const cacheKey = makeAudioCacheKey(text, language, isThanglish);
     try {
+      if (!bypassQuotaCooldown && this.ttsQuotaCooldownUntilMs > Date.now()) {
+        const remainingSec = Math.max(
+          1,
+          Math.ceil((this.ttsQuotaCooldownUntilMs - Date.now()) / 1000)
+        );
+        this.logAudioTrace(
+          'tts_quota_cooldown_skip',
+          {
+            requestId: requestId ?? this.lastAudioDiagnostic?.requestId ?? 'tts',
+            language,
+            remainingSec,
+          },
+          'warn'
+        );
+        throw new ClientAiError(
+          'AI voice service daily quota is currently in cooldown across configured models.',
+          'QUOTA_EXHAUSTED',
+          429,
+          { retryAfterSeconds: remainingSec, quotaScope: 'daily-free-tier' }
+        );
+      }
+
       const synthesized = await this.fetchGeminiTtsDeduplicated(
         cacheKey,
         text,
@@ -2663,6 +2783,18 @@ class SpeechSynthesisController {
         this.recordAudioState('cancelled');
         this.markTurnStage(requestId, 'cancelled', { language, provider: 'gemini' });
         return;
+      }
+
+      // Engage bounded client-side cooldown when ALL configured server TTS models report QUOTA_EXHAUSTED
+      if (err instanceof ClientAiError && err.code === 'QUOTA_EXHAUSTED') {
+        const cooldownMs = Math.min(
+          Math.max(15_000, (err.retryAfterSeconds ?? 60) * 1000),
+          5 * 60 * 1000
+        );
+        this.ttsQuotaCooldownUntilMs = Math.max(
+          this.ttsQuotaCooldownUntilMs,
+          Date.now() + cooldownMs
+        );
       }
 
       // Re-check browser voices in case voiceschanged fired while Gemini TTS was in flight
@@ -2857,6 +2989,7 @@ class SpeechSynthesisController {
     this.activeSessionId++;
     this.speaking = false;
     this.paused = false;
+    this.playbackState = 'idle';
     this.activePlaybackMode = 'none';
     this.clearBrowserTimers();
 
@@ -2930,6 +3063,7 @@ class SpeechSynthesisController {
     this.lastMetrics = null;
     this.lastTurnTiming = null;
     this.lastAudioDiagnostic = null;
+    this.ttsQuotaCooldownUntilMs = 0;
     this.turnTimings.clear();
     this.inFlightTtsRequests.clear();
     this.audioCache.clear();

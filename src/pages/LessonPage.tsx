@@ -79,7 +79,7 @@ export const LessonPage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [lesson.id, logStudyMinutes]);
 
-  // Reset UI states and cancel pending AI transforms when changing lesson or unmounting
+  // Reset UI states and cancel pending AI transforms/narration when switching away or unmounting
   useEffect(() => {
     transformAbortRef.current?.abort();
     transformAbortRef.current = null;
@@ -90,8 +90,9 @@ export const LessonPage: React.FC = () => {
     return () => {
       transformAbortRef.current?.abort();
       transformAbortRef.current = null;
+      stopSpeaking();
     };
-  }, [lesson.id]);
+  }, [lesson.id, stopSpeaking]);
 
   // Automatically generate translation when learner switches to Tamil or Hindi for a lesson that only has English cached
   useEffect(() => {

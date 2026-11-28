@@ -302,6 +302,7 @@ interface AppContextValue {
       onError?: (message: string) => void;
       isThanglish?: boolean;
       requestId?: string;
+      bypassQuotaCooldown?: boolean;
     }
   ) => Promise<void>;
   createStreamingSpeechSession: (
@@ -554,10 +555,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ]);
 
   const navigate = useCallback((page: PageId) => {
-    // Cleanly stop active speech when moving to a new screen
+    // Cleanly stop active speech and microphone capture when moving to a new screen
+    speechRecognitionService.cancel();
     speechSynthesisService.stop();
     setIsSpeechPlaying(false);
     setIsSpeechPaused(false);
+    setInterimTranscript('');
+    setVoiceErrorMessage(null);
+    setVoiceState((prev) => (prev === 'idle' ? prev : 'idle'));
     if (page !== 'onboarding') {
       setSettings((prev) =>
         prev.onboardingCompleted ? prev : { ...prev, onboardingCompleted: true }
@@ -571,9 +576,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const goBack = useCallback(() => {
+    speechRecognitionService.cancel();
     speechSynthesisService.stop();
     setIsSpeechPlaying(false);
     setIsSpeechPaused(false);
+    setInterimTranscript('');
+    setVoiceErrorMessage(null);
+    setVoiceState((prev) => (prev === 'idle' ? prev : 'idle'));
     setHistory((prev) => (prev.length <= 1 ? prev : prev.slice(0, -1)));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
@@ -666,9 +675,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setLanguage = useCallback(
     (lang: LanguageCode) => {
       const safe = normalizeLanguageCode(lang);
+      speechRecognitionService.cancel();
       speechSynthesisService.stop();
       setIsSpeechPlaying(false);
       setIsSpeechPaused(false);
+      setInterimTranscript('');
+      setVoiceErrorMessage(null);
+      setVoiceState((prev) => (prev === 'idle' ? prev : 'idle'));
       setSettings((prev) => ({ ...prev, language: safe, conversationStyle: 'auto' }));
       setTutorMessages((prev) =>
         prev.length === 1 && prev[0].id === 'msg-welcome' ? [getInitialTutorWelcome(safe)] : prev
@@ -781,9 +794,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         onError?: (message: string) => void;
         isThanglish?: boolean;
         requestId?: string;
+        bypassQuotaCooldown?: boolean;
       }
     ) => {
       const lang = languageOverride ?? settings.language;
+      // Enforce strict mic/speaker mutual exclusion so speaker audio never feeds into an open mic
+      speechRecognitionService.cancel();
+      setInterimTranscript('');
       setVoiceErrorMessage(null);
       await speechSynthesisService.speak(
         text,
@@ -822,6 +839,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         {
           isThanglish: options?.isThanglish,
           requestId: options?.requestId,
+          bypassQuotaCooldown: options?.bypassQuotaCooldown,
         }
       );
     },
@@ -834,6 +852,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       options?: { onStarted?: () => void; onFinished?: () => void; isThanglish?: boolean }
     ): StreamingSpeechSession => {
       const lang = languageOverride ?? settings.language;
+      speechRecognitionService.cancel();
+      setInterimTranscript('');
       setVoiceErrorMessage(null);
       return speechSynthesisService.createStreamingSpeechSession({
         language: lang,
@@ -895,6 +915,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const repeatLastSpeech = useCallback(async () => {
+    speechRecognitionService.cancel();
+    setInterimTranscript('');
     setVoiceErrorMessage(null);
     await speechSynthesisService.repeat(
       {
@@ -1341,7 +1363,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const clearTutorConversation = useCallback(() => {
+    speechRecognitionService.cancel();
     stopSpeaking();
+    setInterimTranscript('');
+    setVoiceErrorMessage(null);
     setTutorMessages([getInitialTutorWelcome(settings.language)]);
     if (loadedUidRef.current) {
       runCloudSync(userDataService.clearChatMessages(loadedUidRef.current));

@@ -53,7 +53,17 @@ function parseOptionalLanguage(val: unknown): ServerLanguageCode | null {
 
 function sendError(res: Response, err: unknown) {
   if (err instanceof AiServiceError) {
-    return res.status(err.status).json({ error: err.message, code: err.code });
+    if (typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(err.retryAfterSeconds));
+    }
+    return res.status(err.status).json({
+      error: err.message,
+      code: err.code,
+      ...(typeof err.retryAfterSeconds === 'number'
+        ? { retryAfterSeconds: err.retryAfterSeconds }
+        : {}),
+      ...(err.quotaScope ? { quotaScope: err.quotaScope } : {}),
+    });
   }
   return res.status(500).json({
     error: 'An unexpected server error occurred. Please try again.',
@@ -78,84 +88,6 @@ async function startServer() {
       authRequired: true,
       supportedLanguages: SUPPORTED_LANGUAGE_CODES,
     });
-  });
-
-  // TEMPORARY DIAGNOSTIC PROBE (loopback-only, removed immediately after reading live Gemini TTS response)
-  app.get('/api/_internal_tts_probe', async (req: Request, res: Response) => {
-    const remote = req.socket.remoteAddress || '';
-    if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
-      return res.status(404).json({ error: 'Not found', code: 'NOT_FOUND' });
-    }
-    const { createTtsClient, buildGeminiTtsRequest, ensurePlayableWavAudio } = await import(
-      './server/geminiService.ts'
-    );
-    const key = process.env.GEMINI_API_KEY?.trim() || '';
-    if (!key) {
-      return res.json({ configured: false, results: [] });
-    }
-    const ai = createTtsClient(key);
-    const cfg = buildGeminiTtsRequest('வணக்கம்', 'ta');
-    const modelsToTest = [
-      { label: 'lite-styled', model: 'gemini-3.8-flash-lite-tts', includeStyle: true },
-      { label: 'flash-styled', model: 'gemini-3.8-flash-tts', includeStyle: true },
-    ];
-    const results: Array<Record<string, unknown>> = [];
-    for (const item of modelsToTest) {
-      const t0 = performance.now();
-      try {
-        const resp = await ai.models.generateContent({
-          model: item.model,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                item.includeStyle
-                  ? { text: cfg.clippedText, speechMetadata: { style: cfg.styleText } }
-                  : { text: cfg.clippedText },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: cfg.voiceName },
-              },
-            },
-          },
-        });
-        const part = resp.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-        const rawB64 = part?.inlineData?.data || '';
-        const rawMime = part?.inlineData?.mimeType || 'unknown';
-        const playable = rawB64 ? ensurePlayableWavAudio(rawB64, rawMime) : null;
-        results.push({
-          label: item.label,
-          model: item.model,
-          apiVersion: cfg.apiVersion,
-          ok: Boolean(playable),
-          httpStatus: 200,
-          rawMimeType: rawMime,
-          playableMimeType: playable?.mimeType ?? null,
-          isValidRiffWave: playable?.isValidRiffWave ?? null,
-          headerPatched: playable?.headerPatched ?? null,
-          byteLength: playable ? Buffer.from(playable.base64Wav, 'base64').length : 0,
-          durationMs: Math.round(performance.now() - t0),
-        });
-      } catch (err) {
-        const e = err as { status?: number; code?: unknown; message?: string; name?: string };
-        results.push({
-          label: item.label,
-          model: item.model,
-          apiVersion: cfg.apiVersion,
-          ok: false,
-          httpStatus: e?.status ?? null,
-          errorName: e?.name ?? null,
-          errorMessage: (e?.message || String(err)).slice(0, 1200),
-          durationMs: Math.round(performance.now() - t0),
-        });
-      }
-    }
-    return res.json({ configured: true, apiVersion: cfg.apiVersion, results });
   });
 
   const parseTutorRequestBody = (

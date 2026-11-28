@@ -15,11 +15,20 @@ import { auth } from './firebase';
 export class ClientAiError extends Error {
   code: string;
   status: number;
+  retryAfterSeconds?: number;
+  quotaScope?: string;
 
-  constructor(message: string, code = 'AI_ERROR', status = 500) {
+  constructor(
+    message: string,
+    code = 'AI_ERROR',
+    status = 500,
+    options?: { retryAfterSeconds?: number; quotaScope?: string }
+  ) {
     super(message);
     this.code = code;
     this.status = status;
+    this.retryAfterSeconds = options?.retryAfterSeconds;
+    this.quotaScope = options?.quotaScope;
   }
 }
 
@@ -95,7 +104,20 @@ async function postJsonWithStatus<T>(
           : res.status === 401
           ? 'UNAUTHORIZED'
           : 'UPSTREAM_ERROR';
-      throw new ClientAiError(message, code, res.status);
+      const headerRetryAfter = res.headers?.get?.('retry-after');
+      const parsedHeaderRetry =
+        headerRetryAfter && /^\d+$/.test(headerRetryAfter.trim())
+          ? Number(headerRetryAfter.trim())
+          : undefined;
+      const retryAfterSeconds =
+        typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0
+          ? data.retryAfterSeconds
+          : parsedHeaderRetry;
+      const quotaScope = typeof data.quotaScope === 'string' ? data.quotaScope : undefined;
+      throw new ClientAiError(message, code, res.status, {
+        retryAfterSeconds,
+        quotaScope,
+      });
     }
 
     return { data: data as T, status: res.status };
@@ -337,7 +359,13 @@ export const aiService = {
             : res.status === 401
             ? 'UNAUTHORIZED'
             : 'UPSTREAM_ERROR';
-        throw new ClientAiError(message, code, res.status);
+        const retryAfterSeconds =
+          typeof errData.retryAfterSeconds === 'number' ? errData.retryAfterSeconds : undefined;
+        const quotaScope = typeof errData.quotaScope === 'string' ? errData.quotaScope : undefined;
+        throw new ClientAiError(message, code, res.status, {
+          retryAfterSeconds,
+          quotaScope,
+        });
       }
 
       if (!res.body) {

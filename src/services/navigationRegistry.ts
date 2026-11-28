@@ -701,17 +701,26 @@ export function parseDeterministicVoiceCommand(
     };
   }
 
+  // Negation / refusal guard: statements like "I don't want to complete 12 Physics lessons",
+  // "I won't do the Newton lesson", or "I don't want to take a quiz today" are casual
+  // conversational preferences — NEVER hijack them as app navigation or quiz commands!
+  const isNegatedStudyStatement =
+    /\b(don'?t|do\s+not|won'?t|will\s+not|cannot|can'?t|not\s+going\s+to|not\s+want|never|hate|tired\s+of|bored\s+of|refuse|no\s+lessons?|not\s+in\s+the\s+mood)\b/i.test(
+      text
+    );
+
   // 7. Start Quiz / Contextual Quiz ("Quiz me on what we just learned", "Now give me a quiz", "Quiz start pannu")
   const contextualQuizMatch =
-    text.includes('quiz me on what we') ||
-    text.includes('quiz on what we') ||
-    text.includes('test me on what we') ||
-    text.includes('quiz me on this') ||
-    text.includes('quiz me on that') ||
-    text.includes('now give me a quiz') ||
-    text.includes('give me a quiz') ||
-    text === 'quiz me' ||
-    text === 'test me';
+    !isNegatedStudyStatement &&
+    (text.includes('quiz me on what we') ||
+      text.includes('quiz on what we') ||
+      text.includes('test me on what we') ||
+      text.includes('quiz me on this') ||
+      text.includes('quiz me on that') ||
+      text.includes('now give me a quiz') ||
+      text.includes('give me a quiz') ||
+      text === 'quiz me' ||
+      text === 'test me');
 
   if (contextualQuizMatch) {
     return {
@@ -722,9 +731,11 @@ export function parseDeterministicVoiceCommand(
     };
   }
 
-  const topicQuizMatch = text.match(
-    /(?:start\s+(?:a\s+)?quiz|take\s+(?:a\s+)?quiz|quiz\s+me|give\s+me\s+(?:a\s+)?quiz)\s+(?:on|about)\s+(.+)$/i
-  );
+  const topicQuizMatch = !isNegatedStudyStatement
+    ? text.match(
+        /(?:start\s+(?:a\s+)?quiz|take\s+(?:a\s+)?quiz|quiz\s+me|give\s+me\s+(?:a\s+)?quiz)\s+(?:on|about)\s+(.+)$/i
+      )
+    : null;
   if (topicQuizMatch && topicQuizMatch[1] && topicQuizMatch[1].trim().length > 1) {
     const quizTopic = topicQuizMatch[1].trim();
     return {
@@ -737,18 +748,19 @@ export function parseDeterministicVoiceCommand(
   }
 
   if (
-    text.includes('start quiz') ||
-    text.includes('start a quiz') ||
-    text.includes('take a quiz') ||
-    text.includes('open quiz') ||
-    text.includes('quiz start pannu') ||
-    text.includes('quiz podu') ||
-    text.includes('quiz open pannu') ||
-    text.includes('ask me questions') ||
-    text.includes('வினாடி வினா') ||
-    text.includes('क्विज़ शुरू') ||
-    text.includes('क्विज शुरू') ||
-    text.includes('क्विज़ खोलो')
+    !isNegatedStudyStatement &&
+    (text.includes('start quiz') ||
+      text.includes('start a quiz') ||
+      text.includes('take a quiz') ||
+      text.includes('open quiz') ||
+      text.includes('quiz start pannu') ||
+      text.includes('quiz podu') ||
+      text.includes('quiz open pannu') ||
+      text.includes('ask me questions') ||
+      text.includes('வினாடி வினா') ||
+      text.includes('क्विज़ शुरू') ||
+      text.includes('क्विज शुरू') ||
+      text.includes('क्विज़ खोलो'))
   ) {
     return {
       type: 'START_QUIZ',
@@ -763,6 +775,7 @@ export function parseDeterministicVoiceCommand(
   // they flow naturally to the conversational AI Tutor!
   const matchedLesson = findMatchingLesson(text, customLessons);
   if (
+    !isNegatedStudyStatement &&
     matchedLesson &&
     (text.startsWith('open ') || text.includes('open the ') || text.includes('lesson'))
   ) {
@@ -806,6 +819,7 @@ export function parseDeterministicVoiceCommand(
   // 10. Subject navigation ("Open Biology", "Open Physics")
   const matchedSubject = detectSubject(text);
   if (
+    !isNegatedStudyStatement &&
     matchedSubject &&
     (text.startsWith('open ') ||
       text.startsWith('show ') ||

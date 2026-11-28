@@ -6,6 +6,7 @@ export type SpeechErrorKind =
   | 'auth-expired'
   | 'api-auth-error'
   | 'model-unavailable'
+  | 'quota-exhausted'
   | 'rate-limit'
   | 'request-rejected'
   | 'timeout'
@@ -394,17 +395,30 @@ export function formatSpeechErrorNotice(
     return `The AI voice model for ${info.name} is temporarily unavailable. Please try again shortly.`;
   }
 
-  if (kind === 'rate-limit') {
+  if (kind === 'quota-exhausted') {
     if (language === 'ta') {
-      return 'AI குரல் சேவையின் பயன்பாட்டு வரம்பு முடிந்தது. சில விநாடிகள் கழித்து "மீண்டும் கேளுங்கள்" அழுத்தவும்.';
+      return 'AI குரல் சேவையின் தினசரி பயன்பாட்டு வரம்பு முடிந்துவிட்டது. உரையை தொடர்ந்து படிக்கலாம்; சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும் அல்லது Gemini API ஒதுக்கீட்டைச் சரிபார்க்கவும்.';
     }
     if (language === 'te') {
-      return 'AI వాయిస్ సేవ కోటా తాత్కాలికంగా ముగిసింది. కొన్ని క్షణాల తర్వాత మళ్లీ ప్రయత్నించండి.';
+      return 'AI వాయిస్ సేవ యొక్క రోజువారీ కోటా పూర్తయింది. మీరు టెక్స్ట్ సమాధానాలను చదువుతూ కొనసాగవచ్చు; తర్వాత మళ్లీ ప్రయత్నించండి లేదా Gemini API కోటాను తనిఖీ చేయండి.';
     }
     if (language === 'hi') {
-      return 'AI वॉइस सेवा की सीमा अस्थायी रूप से पूरी हो गई है। कृपया कुछ क्षण बाद फिर से प्रयास करें।';
+      return 'AI वॉइस सेवा का दैनिक कोटा पूरा हो गया है। आप टेक्स्ट उत्तर पढ़ते रह सकते हैं; कृपया बाद में पुनः प्रयास करें या Gemini API कोटा जाँचें।';
     }
-    return 'The AI voice service quota is temporarily exceeded. Please wait a moment and tap Repeat Last Audio.';
+    return 'The daily AI voice service quota has been reached for all configured voice models. Text tutoring still works — please try again later or check Gemini API quota.';
+  }
+
+  if (kind === 'rate-limit') {
+    if (language === 'ta') {
+      return 'AI குரல் சேவை தற்காலிகமாக வேக வரம்பை அடைந்துள்ளது. சில விநாடிகள் கழித்து "மீண்டும் கேளுங்கள்" அழுத்தவும்.';
+    }
+    if (language === 'te') {
+      return 'AI వాయిస్ సేవ తాత్కాలికంగా రేట్ పరిమితిని చేరుకుంది. కొన్ని క్షణాల తర్వాత "మళ్లీ వినండి" నొక్కండి.';
+    }
+    if (language === 'hi') {
+      return 'AI वॉइस सेवा अस्थायी रूप से गति सीमा पर पहुँच गई है। कृपया कुछ क्षण बाद फिर से प्रयास करें।';
+    }
+    return 'The AI voice service is temporarily rate-limited. Please wait a few seconds and tap Retry voice or Repeat Last Audio.';
   }
 
   if (kind === 'request-rejected') {

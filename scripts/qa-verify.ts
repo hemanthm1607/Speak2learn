@@ -27,17 +27,29 @@ import {
   BrowserVoiceLike,
   classifySpeechErrorKind,
   cleanTextForSpeech,
+  isValidAudioPayload,
   planSpeechPlayback,
   resumeAudioContextWithTimeout,
   selectBestBrowserVoice,
   speechSynthesisService,
 } from '../src/services/speechSynthesisService.ts';
 import {
+  AiServiceError,
   buildGeminiTtsRequest,
+  classifyError,
+  clearTtsModelCooldownsForTest,
   createTtsClient,
   ensurePlayableWavAudio,
+  getTtsModelCooldownState,
+  isNegatedOrRefusalPrompt,
+  looksEducationalPrompt,
+  parseGeminiQuotaError,
   prepareTutorRequest,
+  shouldInjectLessonContext,
+  shouldInjectProfileName,
+  shouldInjectProfileRecommendations,
   shouldSkipSameModelPlainTier,
+  synthesizeSpeechAudio,
   validateQuizPayload,
 } from '../server/geminiService.ts';
 import {
@@ -691,13 +703,156 @@ async function run() {
     assert.equal(emptyErrorFired, true, 'Empty text must invoke onError so Preparing voice transitions out cleanly');
   });
 
-  await test('Server TTS fallback skip logic: skips redundant same-model plain tier on 404/timeout/network while keeping all 4 tiers for style/400/empty errors', () => {
+  await test('Server TTS fallback skip logic: skips redundant same-model plain tier on 404/timeout/network/quota while keeping plain retry for style/400/empty errors', () => {
     assert.equal(shouldSkipSameModelPlainTier('MODEL_NOT_FOUND'), true);
     assert.equal(shouldSkipSameModelPlainTier('TIMEOUT'), true);
     assert.equal(shouldSkipSameModelPlainTier('NETWORK_ERROR'), true);
+    assert.equal(shouldSkipSameModelPlainTier('RATE_LIMIT'), true);
+    assert.equal(shouldSkipSameModelPlainTier('QUOTA_EXHAUSTED'), true);
     assert.equal(shouldSkipSameModelPlainTier('REQUEST_REJECTED'), false);
     assert.equal(shouldSkipSameModelPlainTier('TTS_EMPTY'), false);
     assert.equal(shouldSkipSameModelPlainTier('UPSTREAM_ERROR'), false);
+  });
+
+  await test('Server quota parsing & independent-model TTS failover: 429 on flash-lite-tts falls back to flash-tts, caches cooldown, and classifies all-models-exhausted', async () => {
+    // 1. Real live Gemini Free Tier daily quota error payload classification
+    const realLive429 = JSON.stringify({
+      error: {
+        code: 429,
+        status: 'RESOURCE_EXHAUSTED',
+        message:
+          'You exceeded your current quota. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 10, model: gemini-3.8-flash-lite-tts. Please retry in 14h53m8.051786735s.',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+            violations: [
+              {
+                quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+              },
+            ],
+          },
+          { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '53588s' },
+        ],
+      },
+    });
+    const parsedLive = parseGeminiQuotaError(realLive429, 429);
+    assert.equal(parsedLive.isQuotaOrRateLimit, true);
+    assert.equal(parsedLive.isHardQuotaExhausted, true);
+    assert.equal(parsedLive.quotaScope, 'daily-free-tier');
+    assert.equal(parsedLive.retryAfterSeconds, 53589);
+
+    const classifiedLive = classifyError(Object.assign(new Error(realLive429), { status: 429 }));
+    assert.equal(classifiedLive.code, 'QUOTA_EXHAUSTED');
+    assert.equal(classifiedLive.status, 429);
+    assert.equal(classifiedLive.quotaScope, 'daily-free-tier');
+
+    // Non-quota messages containing numbers "429" or "403" must NOT false-positive
+    const benignErr = classifyError(new Error('Upstream socket error id=142903403 failed'));
+    assert.equal(benignErr.code, 'UPSTREAM_ERROR');
+
+    // Short-term RPM rate limit -> RATE_LIMIT (not QUOTA_EXHAUSTED)
+    const rpmErr = classifyError(
+      Object.assign(new Error('RESOURCE_EXHAUSTED: Too many requests per minute. Please retry in 12s.'), {
+        status: 429,
+      })
+    );
+    assert.equal(rpmErr.code, 'RATE_LIMIT');
+    assert.equal(rpmErr.retryAfterSeconds, 12);
+
+    // 2. Real synthesizeSpeechAudio() failover: flash-lite-tts 429 -> skips lite-plain -> succeeds on flash-tts
+    clearTtsModelCooldownsForTest();
+    const validPcmB64 = Buffer.alloc(1600, 0x22).toString('base64');
+    const callsMade: Array<{ model: string; hasStyle: boolean }> = [];
+
+    const mockClient = {
+      models: {
+        async generateContent(req: { model: string; contents?: Array<{ parts?: Array<{ speechMetadata?: unknown }> }> }) {
+          const hasStyle = Boolean(req.contents?.[0]?.parts?.[0]?.speechMetadata);
+          callsMade.push({ model: req.model, hasStyle });
+          if (req.model === 'gemini-3.8-flash-lite-tts') {
+            throw Object.assign(new Error(realLive429), { status: 429 });
+          }
+          return {
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      inlineData: {
+                        data: validPcmB64,
+                        mimeType: 'audio/L16;rate=24000',
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      },
+    };
+
+    try {
+      const firstResult = await synthesizeSpeechAudio({
+        text: 'வணக்கம்!',
+        language: 'ta',
+        requestId: 'qa-failover-1',
+        ttsClientOverride: mockClient as never,
+      });
+      assert.equal(firstResult.model, 'gemini-3.8-flash-tts', 'Must fall back to independent-quota flash-tts');
+      assert.equal(firstResult.tierUsed, 'flash-styled');
+      assert.equal(firstResult.isValidRiffWave, true);
+      assert.equal(firstResult.tiersAttempted, 2, 'Must skip lite-plain and jump straight to flash-styled');
+      assert.deepEqual(callsMade, [
+        { model: 'gemini-3.8-flash-lite-tts', hasStyle: true },
+        { model: 'gemini-3.8-flash-tts', hasStyle: true },
+      ]);
+      assert.ok(
+        getTtsModelCooldownState('gemini-3.8-flash-lite-tts'),
+        'Exhausted primary model must be placed in cooldown'
+      );
+
+      // Second request skips exhausted lite-tts in 0ms (1 call directly to flash-tts!)
+      callsMade.length = 0;
+      const secondResult = await synthesizeSpeechAudio({
+        text: 'நன்றி!',
+        language: 'ta',
+        requestId: 'qa-failover-2',
+        ttsClientOverride: mockClient as never,
+      });
+      assert.equal(secondResult.model, 'gemini-3.8-flash-tts');
+      assert.equal(secondResult.tiersAttempted, 1, 'Cooldown must skip exhausted lite model in 0ms');
+      assert.deepEqual(callsMade, [{ model: 'gemini-3.8-flash-tts', hasStyle: true }]);
+
+      // 3. When ALL configured models are exhausted -> surfaces QUOTA_EXHAUSTED with retryAfterSeconds
+      clearTtsModelCooldownsForTest();
+      const allExhaustedClient = {
+        models: {
+          async generateContent() {
+            throw Object.assign(new Error(realLive429), { status: 429 });
+          },
+        },
+      };
+      let caughtAllExhausted: unknown = null;
+      try {
+        await synthesizeSpeechAudio({
+          text: 'வணக்கம்',
+          language: 'ta',
+          requestId: 'qa-all-exhausted',
+          ttsClientOverride: allExhaustedClient as never,
+        });
+      } catch (err) {
+        caughtAllExhausted = err;
+      }
+      assert.ok(caughtAllExhausted instanceof AiServiceError);
+      assert.equal(caughtAllExhausted.code, 'QUOTA_EXHAUSTED');
+      assert.equal(caughtAllExhausted.status, 429);
+      assert.equal(caughtAllExhausted.quotaScope, 'daily-free-tier');
+      assert.ok((caughtAllExhausted.retryAfterSeconds ?? 0) > 0);
+    } finally {
+      clearTtsModelCooldownsForTest();
+    }
   });
 
   await test('Browser voice selection: selects Tamil ta-IN voice when available and NEVER defaults to English when missing', () => {
@@ -1279,6 +1434,309 @@ async function run() {
     }
   });
 
+  await test('Comprehensive Voice QA Matrix: empty/invalid payload, AudioContext interrupted & resume reject, network error, quota cooldown + bypass recovery, rapid overlap prevention, navigation stop, and post-error recovery', async () => {
+    speechSynthesisService.resetHistory();
+    const originalSynthesize = aiService.synthesizeSpeech;
+    const originalWindow = (globalThis as Record<string, unknown>).window;
+    const originalAudio = (globalThis as Record<string, unknown>).Audio;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+
+    const validWavBase64 = ensurePlayableWavAudio(
+      Buffer.alloc(2400, 0x1a).toString('base64'),
+      'audio/L16;rate=24000'
+    ).base64Wav;
+
+    // Payload validator checks
+    assert.equal(isValidAudioPayload(new Uint8Array(Buffer.from(validWavBase64, 'base64')), 'audio/wav'), true);
+    assert.equal(isValidAudioPayload(new Uint8Array(Buffer.from('<html>502 Bad Gateway</html>')), 'audio/wav'), false);
+    assert.equal(isValidAudioPayload(new Uint8Array(4), 'audio/wav'), false);
+
+    // iOS AudioContext 'interrupted' state must resume cleanly, and rejecting resume() must return false cleanly
+    const interruptedCtx = {
+      state: 'interrupted',
+      async resume() {
+        this.state = 'running';
+      },
+    };
+    assert.equal(await resumeAudioContextWithTimeout(interruptedCtx, 50), true);
+    const rejectingCtx = {
+      state: 'suspended',
+      async resume() {
+        throw new Error('NotAllowedError: user gesture required');
+      },
+    };
+    assert.equal(await resumeAudioContextWithTimeout(rejectingCtx, 50), false);
+
+    let mode: 'empty' | 'invalid' | 'network' | 'quota' | 'valid' | 'slow-valid' = 'empty';
+    let networkCalls = 0;
+
+    aiService.synthesizeSpeech = async (params) => {
+      networkCalls++;
+      if (mode === 'empty') {
+        return {
+          base64Wav: '',
+          mimeType: 'audio/wav',
+          httpStatus: 200,
+          resolvedLanguage: params.language,
+        };
+      }
+      if (mode === 'invalid') {
+        return {
+          base64Wav: Buffer.from('<html>Not audio bytes at all!</html>').toString('base64'),
+          mimeType: 'audio/wav',
+          httpStatus: 200,
+          resolvedLanguage: params.language,
+        };
+      }
+      if (mode === 'network') {
+        throw new ClientAiError('Unable to connect.', 'NETWORK_ERROR', 0);
+      }
+      if (mode === 'quota') {
+        throw new ClientAiError('Daily quota exhausted.', 'QUOTA_EXHAUSTED', 429, {
+          retryAfterSeconds: 600,
+          quotaScope: 'daily-free-tier',
+        });
+      }
+      if (mode === 'slow-valid') {
+        await new Promise((r) => setTimeout(r, 35));
+      }
+      return {
+        base64Wav: validWavBase64,
+        mimeType: 'audio/wav',
+        rawMimeType: 'audio/L16;rate=24000',
+        isValidRiffWave: true,
+        httpStatus: 200,
+        resolvedLanguage: params.language,
+        model: 'gemini-3.8-flash-tts',
+        tierUsed: 'flash-styled',
+        tiersAttempted: 1,
+        byteLength: 2444,
+        durationMs: 30,
+        wavWrapMs: 0.1,
+      };
+    };
+
+    let activeSourcesCount = 0;
+    let maxConcurrentSources = 0;
+
+    class HealthyMockAudioContext {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      async resume() {
+        this.state = 'running';
+      }
+      createBuffer(_ch: number, len: number, sr: number) {
+        return { duration: len / sr, numberOfChannels: 1, sampleRate: sr };
+      }
+      async decodeAudioData(_buf: ArrayBuffer) {
+        return { duration: 0.8, numberOfChannels: 1, sampleRate: 24000 };
+      }
+      createBufferSource() {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        return {
+          buffer: null as unknown,
+          playbackRate: { value: 1 },
+          onended: null as (() => void) | null,
+          connect() {},
+          disconnect() {},
+          stop() {
+            if (timer) {
+              clearTimeout(timer);
+              timer = null;
+              activeSourcesCount = Math.max(0, activeSourcesCount - 1);
+            }
+          },
+          start() {
+            activeSourcesCount++;
+            maxConcurrentSources = Math.max(maxConcurrentSources, activeSourcesCount);
+            timer = setTimeout(() => {
+              timer = null;
+              activeSourcesCount = Math.max(0, activeSourcesCount - 1);
+              this.onended?.();
+            }, 25);
+          },
+        };
+      }
+    }
+
+    class RejectingResumeAudioContext extends HealthyMockAudioContext {
+      state = 'suspended';
+      async resume() {
+        throw new Error('Blocked');
+      }
+    }
+
+    let htmlFallbackPlays = 0;
+    class SimpleMockAudio {
+      src = '';
+      preload = '';
+      muted = true;
+      volume = 0;
+      playbackRate = 1;
+      ended = false;
+      onplay: (() => void) | null = null;
+      onpause: (() => void) | null = null;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      pause() {}
+      async play() {
+        htmlFallbackPlays++;
+        this.onplay?.();
+        setTimeout(() => {
+          this.ended = true;
+          this.onended?.();
+        }, 5);
+      }
+    }
+
+    try {
+      (speechSynthesisService as unknown as { audioContext: unknown }).audioContext = null;
+      (globalThis as Record<string, unknown>).window = { AudioContext: HealthyMockAudioContext };
+      (globalThis as Record<string, unknown>).Audio = SimpleMockAudio;
+      URL.createObjectURL = () => 'blob:qa-matrix';
+      URL.revokeObjectURL = () => {};
+
+      // 1. Empty payload -> honest error state
+      mode = 'empty';
+      let errMsg = '';
+      await speechSynthesisService.speak('வணக்கம் empty', 'ta', 1.0, {
+        onError: (m) => {
+          errMsg = m;
+        },
+      });
+      assert.ok(errMsg.length > 0, 'Empty TTS payload must report clear error');
+      assert.equal(speechSynthesisService.getPlaybackState(), 'error');
+
+      // 2. Invalid payload (HTML instead of WAV) -> TTS_INVALID -> honest error state
+      mode = 'invalid';
+      errMsg = '';
+      await speechSynthesisService.speak('வணக்கம் invalid', 'ta', 1.0, {
+        onError: (m) => {
+          errMsg = m;
+        },
+      });
+      assert.ok(errMsg.length > 0, 'Invalid non-WAV payload must be rejected');
+      assert.equal(speechSynthesisService.getPlaybackState(), 'error');
+
+      // 3. Network failure -> honest localized network error
+      mode = 'network';
+      errMsg = '';
+      await speechSynthesisService.speak('வணக்கம் network', 'ta', 1.0, {
+        onError: (m) => {
+          errMsg = m;
+        },
+      });
+      assert.match(errMsg, /இணைய|AI குரல்/, 'Network error must surface localized Tamil network notice');
+      assert.equal(speechSynthesisService.getPlaybackState(), 'error');
+
+      // 4. All-models QUOTA_EXHAUSTED -> engages client cooldown so subsequent auto-speak does NOT spam server
+      mode = 'quota';
+      networkCalls = 0;
+      let quotaErr1 = '';
+      await speechSynthesisService.speak('வணக்கம் quota1', 'ta', 1.0, {
+        onError: (m) => {
+          quotaErr1 = m;
+        },
+      });
+      assert.equal(networkCalls, 1);
+      assert.match(quotaErr1, /தினசரி|வரம்பு/, 'QUOTA_EXHAUSTED must surface localized daily-quota Tamil notice');
+      assert.ok(speechSynthesisService.getTtsQuotaCooldownRemainingMs() > 0, 'Client quota cooldown must activate');
+
+      // Second auto-speak during cooldown makes 0 network calls!
+      await speechSynthesisService.speak('வணக்கம் quota2', 'ta', 1.0, {
+        onError: () => {},
+      });
+      assert.equal(networkCalls, 1, 'Client cooldown must prevent repeated doomed TTS calls');
+
+      // 5. Recovery after error + explicit bypassQuotaCooldown ("Retry voice") succeeds cleanly!
+      mode = 'valid';
+      let recoveredStart = false;
+      let recoveredEnd = false;
+      await speechSynthesisService.speak(
+        'வணக்கம் recovery',
+        'ta',
+        1.0,
+        {
+          onStart: () => {
+            recoveredStart = true;
+          },
+          onEnd: () => {
+            recoveredEnd = true;
+          },
+        },
+        { bypassQuotaCooldown: true }
+      );
+      assert.equal(recoveredStart, true, 'Subsequent playback after errors must recover cleanly');
+      assert.equal(recoveredEnd, true);
+      assert.equal(speechSynthesisService.getPlaybackState(), 'completed');
+      assert.equal(speechSynthesisService.getTtsQuotaCooldownRemainingMs(), 0, 'Successful TTS must clear cooldown');
+
+      // 6. AudioContext resume rejection -> cleanly falls back to HTMLAudioElement without hanging
+      (speechSynthesisService as unknown as { audioContext: unknown }).audioContext = null;
+      (globalThis as Record<string, unknown>).window = { AudioContext: RejectingResumeAudioContext };
+      let fallbackStarted = false;
+      await speechSynthesisService.speak('வணக்கம் resume-reject', 'ta', 1.0, {
+        onStart: () => {
+          fallbackStarted = true;
+        },
+      });
+      assert.equal(fallbackStarted, true);
+      assert.equal(htmlFallbackPlays, 1, 'Rejected AudioContext.resume() must fall back to HTMLAudioElement');
+
+      // 7. Rapid repeated playback & new message while playing -> zero overlap, stale cancelled
+      (speechSynthesisService as unknown as { audioContext: unknown }).audioContext = null;
+      (globalThis as Record<string, unknown>).window = { AudioContext: HealthyMockAudioContext };
+      mode = 'slow-valid';
+      activeSourcesCount = 0;
+      maxConcurrentSources = 0;
+
+      let firstEnded = false;
+      let secondEnded = false;
+      const p1 = speechSynthesisService.speak('வணக்கம் rapid-1', 'ta', 1.0, {
+        onEnd: () => {
+          firstEnded = true;
+        },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      const p2 = speechSynthesisService.speak('வணக்கம் rapid-2', 'ta', 1.0, {
+        onEnd: () => {
+          secondEnded = true;
+        },
+      });
+      await Promise.all([p1, p2]);
+      assert.equal(firstEnded, false, 'Stale interrupted playback must NOT fire onEnd');
+      assert.equal(secondEnded, true, 'Latest playback must finish cleanly');
+      assert.equal(maxConcurrentSources, 1, 'Rapid repeated playback must NEVER overlap audio sources');
+
+      // 8. Navigation / stop while playing cleanly resets playbackState to idle
+      mode = 'valid';
+      const pNav = speechSynthesisService.speak('வணக்கம் nav-stop', 'ta', 1.0);
+      await new Promise((r) => setTimeout(r, 5));
+      speechSynthesisService.stop();
+      await pNav;
+      assert.equal(speechSynthesisService.isSpeaking(), false);
+      assert.equal(speechSynthesisService.getPlaybackState(), 'idle');
+    } finally {
+      aiService.synthesizeSpeech = originalSynthesize;
+      (speechSynthesisService as unknown as { audioContext: unknown }).audioContext = null;
+      speechSynthesisService.resetHistory();
+      if (originalWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = originalWindow;
+      }
+      if (originalAudio === undefined) {
+        delete (globalThis as Record<string, unknown>).Audio;
+      } else {
+        (globalThis as Record<string, unknown>).Audio = originalAudio;
+      }
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
   await test('Live API: GET /api/ai/status returns healthy JSON with hardened headers and no secrets', async () => {
     const res = await fetch(`${BASE_URL}/api/ai/status`);
     assert.equal(res.status, 200);
@@ -1356,6 +1814,241 @@ async function run() {
     assert.equal(notFoundRes.status, 404);
     const notFoundObj = (await notFoundRes.json()) as Record<string, unknown>;
     assert.equal(notFoundObj.code, 'NOT_FOUND');
+
+    // Ensure temporary diagnostic probe route is permanently removed
+    const probeRes = await fetch(`${BASE_URL}/api/_internal_tts_probe`);
+    assert.equal(probeRes.status, 404, 'Temporary /api/_internal_tts_probe route must not exist');
+  });
+
+  await test('Conversation relevance & context gating: all 16 casual, refusal, educational, and multilingual scenarios', () => {
+    const typicalProfile = {
+      learnerName: 'Maha Lakshmi',
+      gradeLevel: 'Grade 10',
+      learningGoals: ['Complete 12 lessons'],
+      interests: ['Python', 'Space'],
+      lessonContext: "Newton's Laws of Motion (Physics)",
+    };
+
+    // Scenarios 1–6, 10–11, 16: Casual chat, preference refusal, jokes, music, and post-lesson casual chat
+    const casualScenarios: Array<{ label: string; prompt: string; history?: Array<{ role: 'user' | 'assistant'; text: string }> }> = [
+      { label: '1. Greeting', prompt: 'Hi, how are you?' },
+      { label: '2. Boredom', prompt: "I'm bored." },
+      { label: '3. No study today', prompt: "I don't want to study today." },
+      { label: '4. No 12 lessons', prompt: "I don't want to complete 12 lessons." },
+      {
+        label: '5. Follow-up refusal',
+        prompt: "So you want me to complete one lesson? I won't.",
+        history: [
+          { role: 'user', text: "I don't want to complete 12 lessons." },
+          { role: 'assistant', text: "That's completely fine! No pressure to do lessons right now." },
+        ],
+      },
+      { label: '6. Joke', prompt: 'Tell me a joke.' },
+      { label: '10. Just talk', prompt: 'Can we just talk?' },
+      { label: '11. Everyday opinion (music)', prompt: 'What do you think about music?' },
+      {
+        label: '16. Casual chat after opening/completing a lesson',
+        prompt: 'Hey, how is your day going?',
+        history: [
+          { role: 'user', text: 'Summarize this lesson' },
+          { role: 'assistant', text: "Newton's Laws describe how forces affect motion." },
+        ],
+      },
+    ];
+
+    for (const scenario of casualScenarios) {
+      assert.equal(
+        detectAppActionInMessage(scenario.prompt, 'tutor', []),
+        null,
+        `${scenario.label}: must not be intercepted as an app command`
+      );
+      assert.equal(
+        looksLikePotentialAppCommand(scenario.prompt),
+        false,
+        `${scenario.label}: must not trigger semantic intent round-trip`
+      );
+
+      const prepared = prepareTutorRequest({
+        prompt: scenario.prompt,
+        language: 'en',
+        ...typicalProfile,
+        history: scenario.history ?? [],
+      });
+
+      assert.equal(
+        prepared.systemInstruction.includes("Newton's Laws"),
+        false,
+        `${scenario.label}: must NOT inject active lesson Newton's Laws`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Physics'),
+        false,
+        `${scenario.label}: must NOT inject unrelated subject Physics`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Python'),
+        false,
+        `${scenario.label}: must NOT inject profile interest Python`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Maha Lakshmi'),
+        false,
+        `${scenario.label}: must NOT inject user name Maha Lakshmi`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Grade 10'),
+        false,
+        `${scenario.label}: must NOT inject grade level on casual chat`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Complete 12 lessons'),
+        false,
+        `${scenario.label}: must NOT inject learning goals on casual chat`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Respect user preferences without pressure'),
+        true,
+        `${scenario.label}: must include casual preference respect guardrail`
+      );
+    }
+
+    // Negated lesson/subject/quiz preferences NEVER hijack voice/chat commands
+    const negatedCommands = [
+      "I don't want to complete 12 Physics lessons.",
+      "I won't do the Newton's Laws lesson.",
+      "I don't want to take a quiz today.",
+      'I refuse to open Biology lessons.',
+    ];
+    for (const utterance of negatedCommands) {
+      assert.equal(
+        parseDeterministicVoiceCommand(utterance, 'tutor', []),
+        null,
+        `Negated preference "${utterance}" must NOT trigger navigation/lesson/quiz commands`
+      );
+    }
+    // Positive commands STILL work
+    assert.equal(
+      parseDeterministicVoiceCommand("Open Newton's Laws lesson", 'tutor', [])?.type,
+      'OPEN_LESSON'
+    );
+    assert.equal(
+      parseDeterministicVoiceCommand('Open Physics lessons', 'tutor', [])?.type,
+      'NAVIGATE'
+    );
+    assert.equal(
+      parseDeterministicVoiceCommand('Start a quiz', 'tutor', [])?.type,
+      'START_QUIZ'
+    );
+
+    // Scenarios 7, 8, 9, 15: Educational explanations preserved cleanly without unrelated leaks
+    const eduScenarios = [
+      { label: '7. What is Physics?', prompt: 'What is Physics?', history: [] },
+      { label: '8. Newton First Law', prompt: "Explain Newton's First Law.", history: [] },
+      { label: '9. What is Python?', prompt: 'What is Python?', history: [] },
+      {
+        label: '15. Physics after casual chat',
+        prompt: 'Tell me about Physics',
+        history: [
+          { role: 'user' as const, text: 'Can we just talk?' },
+          { role: 'assistant' as const, text: 'Of course! What is on your mind?' },
+        ],
+      },
+    ];
+    for (const edu of eduScenarios) {
+      assert.equal(looksEducationalPrompt(edu.prompt), true, `${edu.label}: detected as educational`);
+      const prepared = prepareTutorRequest({
+        prompt: edu.prompt,
+        language: 'en',
+        ...typicalProfile,
+        history: edu.history,
+      });
+      assert.equal(
+        prepared.systemInstruction.includes('Silent difficulty calibration: match depth for Grade 10'),
+        true,
+        `${edu.label}: silently calibrates difficulty without mentioning grade`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Maha Lakshmi'),
+        false,
+        `${edu.label}: does not force repeated profile name`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Interests:'),
+        false,
+        `${edu.label}: does not leak saved interests`
+      );
+      assert.equal(
+        prepared.systemInstruction.includes('Active lesson referenced by user:'),
+        false,
+        `${edu.label}: does not force active lesson unless explicitly referenced`
+      );
+    }
+
+    // Scenarios 12, 13, 14: Language switch to Tamil, Tamil greeting, switch back to English
+    const toTamil = detectAppActionInMessage('Change language to Tamil.', 'tutor', []);
+    assert.equal(toTamil?.type, 'SET_LANGUAGE');
+    assert.equal(toTamil?.language, 'ta');
+
+    const tamilGreeting = prepareTutorRequest({
+      prompt: 'நீங்கள் எப்படி இருக்கிறீர்கள்?',
+      language: 'ta',
+      ...typicalProfile,
+      history: [
+        { role: 'user', text: 'Change language to Tamil.' },
+        { role: 'assistant', text: 'மொழி தமிழ் ஆக மாற்றப்பட்டது.' },
+      ],
+    });
+    assert.equal(tamilGreeting.meta.responseLanguage, 'ta');
+    assert.equal(tamilGreeting.systemInstruction.includes('Tamil (தமிழ்)'), true);
+    assert.equal(tamilGreeting.systemInstruction.includes('Maha Lakshmi'), false);
+    assert.equal(tamilGreeting.systemInstruction.includes("Newton's Laws"), false);
+    assert.equal(tamilGreeting.systemInstruction.includes('Python'), false);
+
+    const toEnglish = detectAppActionInMessage('Change language to English.', 'tutor', []);
+    assert.equal(toEnglish?.type, 'SET_LANGUAGE');
+    assert.equal(toEnglish?.language, 'en');
+
+    // Explicit opt-in contexts STILL work when genuinely requested
+    assert.equal(
+      shouldInjectLessonContext('Summarize this lesson', typicalProfile.lessonContext, []),
+      true
+    );
+    assert.equal(
+      shouldInjectLessonContext('Give me another example', typicalProfile.lessonContext, [
+        { role: 'user', text: 'Explain this lesson simply' },
+        { role: 'assistant', text: "Newton's Laws of Motion explain how forces move objects." },
+      ]),
+      true
+    );
+    assert.equal(
+      shouldInjectLessonContext("I don't want to complete 12 lessons.", typicalProfile.lessonContext, []),
+      false
+    );
+    assert.equal(isNegatedOrRefusalPrompt("I don't want to complete 12 lessons."), true);
+    assert.equal(shouldInjectProfileRecommendations('What should I learn next?'), true);
+    assert.equal(shouldInjectProfileRecommendations("I'm bored."), false);
+    assert.equal(shouldInjectProfileName('What is my name?'), true);
+    assert.equal(shouldInjectProfileName('Hi, how are you?'), false);
+
+    const explicitLessonReq = prepareTutorRequest({
+      prompt: 'Summarize this lesson',
+      language: 'en',
+      ...typicalProfile,
+      history: [],
+    });
+    assert.equal(
+      explicitLessonReq.systemInstruction.includes("Active lesson referenced by user: Newton's Laws of Motion (Physics)."),
+      true
+    );
+
+    const explicitRecoReq = prepareTutorRequest({
+      prompt: 'What should I learn next based on my interests?',
+      language: 'en',
+      ...typicalProfile,
+      history: [],
+    });
+    assert.equal(explicitRecoReq.systemInstruction.includes('Interests: Python, Space'), true);
+    assert.equal(explicitRecoReq.systemInstruction.includes('Goals: Complete 12 lessons'), true);
   });
 
   const failed = results.filter((r) => !r.passed);

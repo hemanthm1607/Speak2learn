@@ -162,6 +162,7 @@ export const QuizPage: React.FC = () => {
     voiceState,
     startVoiceListening,
     stopVoiceListening,
+    cancelVoiceInteraction,
     speakText,
     stopSpeaking,
     pauseSpeaking,
@@ -224,8 +225,10 @@ export const QuizPage: React.FC = () => {
   useEffect(() => {
     return () => {
       quizAbortRef.current?.abort();
+      stopSpeaking();
+      cancelVoiceInteraction();
     };
-  }, []);
+  }, [cancelVoiceInteraction, stopSpeaking]);
 
   // Generate dynamic AI quiz via server-side Gemini endpoint
   const runGenerateQuiz = useCallback(
